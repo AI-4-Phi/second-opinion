@@ -8,7 +8,7 @@ it picks a backend, and `/second-opinion:direct` reads it in the main session.
 | Backend | Requires | Alternatives to the runner's default |
 |---------|----------|--------------------------------------|
 | Kimi | `MOONSHOT_API_KEY` | `kimi-k3.1-pro-highspeed`, when speed matters more than cost (faster and dearer; api-reference.md, naming traps) |
-| Gemini | `GEMINI_API_KEY` | `gemini-4-neon` (in-depth; paid keys only, not the free tier). It thinks at `high` by default (Google's docs); in a 2026-12-01 test it found the real bug in both runs, at about $0.37 a review (root README, Cost) |
+| Gemini | `GEMINI_API_KEY` | `gemini-4-neon` (in-depth; paid keys only, not the free tier). It thinks at `high` by default (Google's docs); in a 2026-12-01 test it found the real bug in both runs, at about $0.37 a review (skill README, Measured reviews) |
 | OpenAI | `OPENAI_API_KEY` | `gpt-6.2-sol` (in-depth review; the default `gpt-6-luna` is the quick and general-purpose check) |
 | DeepSeek | `DEEPSEEK_API_KEY` | (none) |
 | xAI | `XAI_API_KEY` | `grok-4.7` (listed, not recommended: the slowest review tested, and at $0.34 among the priciest) |

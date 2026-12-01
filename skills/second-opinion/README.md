@@ -87,7 +87,7 @@ output, read 2026-12-01. They change, so check the provider's page before
 you rely on one. Models churn faster than skill releases — see "Changing
 default models" below to adapt without waiting for one. "(default)" marks
 each provider's default model; the skill's default backend is OpenAI. What a
-whole review costs: the root README's [Cost](../../README.md#cost) section.
+whole review costs: [Measured reviews](#measured-reviews) below.
 
 | Backend | Model | Best for | $/M in / out | Notes |
 |---------|-------|----------|--------------|-------|
@@ -95,10 +95,10 @@ whole review costs: the root README's [Cost](../../README.md#cost) section.
 | OpenAI | `gpt-6-luna` (default) | Quick and general-purpose checks; first pick for a fast review | $0.10 / $0.50 up to 272k | 1.05M ctx; above 272k input tokens, 2x input and 1.5x output; its predecessor was tier-gated on some keys — if yours is refused, set `SECOND_OPINION_OPENAI_MODEL=gpt-6.2-sol` |
 | OpenAI | `gpt-6.2-sol` | In-depth review, first pick | $2.00 / $10.00 up to 272k | 1.05M ctx; above 272k, 2x input and 1.5x output; released 2026-11-17 |
 | DeepSeek | `deepseek-flash` (default) | Cheap independent opinion | $0.15 / $0.60 off-peak, $0.30 / $1.20 peak | 1M ctx; peak is 01–04 and 06–10 UTC on weekdays |
-| xAI | `grok-4.3` (default) | Cheap, fast opinion — check its findings | $1.25 / $2.50 up to 200k, $2.50 / $5.00 above | 1M ctx; reported bugs that were not there (root README, Cost) |
+| xAI | `grok-4.3` (default) | Cheap, fast opinion — check its findings | $1.25 / $2.50 up to 200k, $2.50 / $5.00 above | 1M ctx; reported bugs that were not there (Measured reviews) |
 | xAI | `grok-4.7` | Not recommended: slow and expensive | $2.00 / $6.00 up to 200k, $4.00 / $12.00 above | 500k ctx |
 | z.AI | `glm-5.3` (default) | Second in-depth opinion for specs and docs (the maintainer's pick), third otherwise | $1.40 / $4.40 | 1M ctx |
-| z.AI | `glm-5.3-flash` | Not recommended for reviews | $0.15 / $0.50 | 1M ctx; judged a planted bug's code correct (root README, Cost) |
+| z.AI | `glm-5.3-flash` | Not recommended for reviews | $0.15 / $0.50 | 1M ctx; judged a planted bug's code correct (Measured reviews) |
 | MiniMax | `MiniMax-M3.1-Flash` (default) | Cheap, fast independent opinion | $0.15 / $0.60 | 1M ctx; released 2026-10-19; one price at every length |
 | Gemini | `gemini-4-hydrogen` (default) | Fast review, second pick | $1.50 / $7.50 | 1M ctx; GA 2026-11-12; free tier per Google's pricing page |
 | Gemini | `gemini-4-neon` | In-depth Gemini review | $3.00 / $15.00 | 1M ctx; GA 2026-11-18; paid keys only |
@@ -118,6 +118,34 @@ long-path level, a run that does not pass `--effort` must also pass `--long`;
 the skill's own launch command always does.
 
 Naming traps and API details: see [api-reference.md](api-reference.md).
+
+### Measured reviews
+
+Each model reviewed the same 121 KB diff (about 32k input tokens) with three
+planted bugs and one real bug that no test exposed, at the shared `high`
+(Gemini at its own default). Costs are first-party list prices, uncached.
+Rows marked * ran 2026-10-23 or 2026-12-01 on a rebuilt copy of the diff;
+the others ran 2026-09-25/26. The evidence for each default change is in
+[CHANGELOG.md](../../CHANGELOG.md).
+
+| Model | Runs | Cost | Time | Planted bugs found | Real bug found |
+|---|---|---|---|---|---|
+| `gpt-6-luna` | 3 | $0.01 | 1.3 min | 8 of 9 | 3 of 3 |
+| `glm-5.3-flash` | 2 | $0.01 | 4–5 min | 4 of 6 | 0 of 2 |
+| `MiniMax-M3.1-Flash` * | 3 | $0.01–0.02 | 1.7–2.9 min | 9 of 9 | 2 of 3 |
+| `deepseek-flash` | 3 | $0.03 off-peak ($0.06 peak) | 2–3 min | 9 of 9 | 1 of 3 |
+| `grok-4.3` | 3 | $0.03–0.05 | 1–1.5 min | 9 of 9 | 0 of 3 |
+| `gpt-6.2-sol` * | 3 | $0.09 | 1 min | 9 of 9 | 3 of 3 |
+| `glm-5.3` | 2 | $0.11–0.12 | 3.7 min | 5 of 6 | 0 of 2 |
+| `kimi-k3.1-pro` * | 3 | $0.13–0.17 | 1.5–2.2 min | 9 of 9 | 1 of 3 |
+| `gemini-4-hydrogen` * | 3 | $0.14–0.16 | 1 min | 9 of 9 | 1 of 3 |
+| `grok-4.7` | 1 | $0.34 | 9.6 min | 3 of 3 | 1 of 1 |
+| `gemini-4-neon` * | 2 | $0.34–0.40 | 2–2.5 min | 6 of 6 | 2 of 2 |
+
+Reasoning-token counts vary two- to threefold between runs, so read costs as
+orders of magnitude. Wrong claims count as much as catches: `grok-4.3`
+asserted a nonexistent bug in each of its runs, and `glm-5.3-flash` twice
+judged a planted bug's code correct. One diff is not a benchmark.
 
 ## Changing default models
 

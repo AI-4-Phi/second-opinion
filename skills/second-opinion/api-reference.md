@@ -407,7 +407,7 @@ other backends do not need them here.
 Verified 2026-12-01 — each id listed by the
 provider's `GET /models` and answered a live completion through the runner at
 the shared `high` (Gemini at its own thinking default). Prices live in the skill README's model table; measured
-per-review costs in the root README's Cost section. To change a backend's default without
+per-review costs in the skill README's Measured reviews section. To change a backend's default without
 editing the skill, set `SECOND_OPINION_<PROVIDER>_MODEL` (see
 [routing.md](routing.md)). Gemini's models are in "Gemini backend" below.
 
@@ -544,7 +544,7 @@ Naming traps (verified 2026-09-25 unless dated):
   from the request (the standard request shape above already does).
 - **Cost:** the highest per-token price of the runner's defaults, and always reasoning, so
   slower and dearer than the flash tiers (prices: the skill README's model
-  table; per review: the root README's Cost section). Route quick or cheap
+  table; per review: the skill README's Measured reviews section). Route quick or cheap
   checks elsewhere.
 
 ### `reasoning_effort`
