@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0 — 2026-12
+
+- **In-depth reviews go to `gpt-6.2-sol`** (released 2026-11-17, the same
+  $2 / $10 per million tokens as `gpt-6-sol`). On the saved bake-off prompt,
+  same day, at `high`: both found every planted bug and the real bug in 3 of
+  3 runs at about $0.09; `gpt-6.2-sol` also found a design gap in all three
+  where `gpt-6-sol` found it in one. `gpt-6.2-astra` matched it at four
+  times the cost and is not listed.
+- **Gemini's default is `gemini-4-hydrogen`** ($1.50 / $7.50, free tier).
+  Three runs found every planted bug, and the real bug once, at
+  $0.14–0.16 and about 1 minute. The `gemini-3.8-flash` control ran 2.8
+  minutes and missed a planted bug, and its price rises to hydrogen's on
+  2027-01-01. **`gemini-4-neon`** ($3 / $15) replaces `gemini-4-argon` as
+  the in-depth Gemini pick: the real bug in 2 of 2 runs, at $0.34–0.40.
+  Argon's price doubled to $4 / $20 on 2026-12-01.
+- **Gemini takes `--effort xhigh`.** Both new Gemini 4 models accept
+  `thinkingLevel: xhigh`; the runner now refuses only `max` for gemini. Both
+  think at `high` when no level is sent, so the docs no longer tell you to
+  pass `--effort high` for an in-depth review on them.
+- **The gate knows Gemini's high defaults.** A gemini request on
+  `gemini-4-hydrogen` or `gemini-4-neon` with no `thinkingLevel` is now a
+  long-path request, refused in the foreground without `--long`, in both
+  modes. A direct foreground run passes `--effort low`. The skill's own
+  launches always pass `--long` and are unaffected.
+- **Older alternatives are no longer listed:** `kimi-k3`, `MiniMax-M3`,
+  `gpt-6-sol`, `gpt-6.1-sol` and `gemini-4-argon`. Each was older and not
+  cheaper than the model that replaces it. `--model` and
+  `SECOND_OPINION_<PROVIDER>_MODEL` still reach any of them.
+
 ## 0.6.1 — 2026-10
 
 - **Kimi's default is `kimi-k3.1-pro`** (released 2026-10-23; $2 / $10 per

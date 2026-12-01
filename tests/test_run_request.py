@@ -147,6 +147,26 @@ class GateTests(unittest.TestCase):
             self.assertEqual(self.kinds({"model": "x", "reasoning_effort": effort}),
                              {"effort"}, effort)
 
+    def test_gemini_high_thinking_levels_block(self):
+        for level in ("high", "xhigh"):
+            obj = {"generationConfig": {"thinkingConfig": {"thinkingLevel": level}}}
+            self.assertEqual(self.kinds(obj), {"effort"}, level)
+
+    def test_gemini_unset_thinking_blocks_on_high_default_model(self):
+        # the model travels in the URL, so the caller passes it
+        for model in ("gemini-4-hydrogen", "gemini-4-neon"):
+            reasons = mod.gate_reasons({"contents": []}, 100, model)
+            self.assertEqual({k for k, _ in reasons}, {"effort"}, model)
+            self.assertIn("thinkingLevel", reasons[0][1])
+
+    def test_gemini_low_thinking_passes_on_high_default_model(self):
+        obj = {"generationConfig": {"thinkingConfig": {"thinkingLevel": "low"}}}
+        self.assertEqual(mod.gate_reasons(obj, 100, "gemini-4-hydrogen"), [])
+
+    def test_gemini_unset_thinking_passes_on_other_models(self):
+        self.assertEqual(mod.gate_reasons({"contents": []}, 100,
+                                          "gemini-3.8-flash"), [])
+
     def test_low_and_medium_pass(self):
         for effort in ("low", "medium"):
             self.assertEqual(self.kinds({"model": "x", "reasoning_effort": effort}),

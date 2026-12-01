@@ -88,8 +88,8 @@ output price matters more than its input price.
 Measured per review at first-party list prices, uncached, on one
 whole-branch review: a 121 KB diff, about 32k input tokens, with three
 planted bugs and one real bug that no test exposed. Every model ran at the
-shared `high`, except Gemini without `--effort`, which decides its own
-thinking.
+shared `high`, except Gemini without `--effort`, which runs at its
+model's own thinking default (`high` for both Gemini 4 models below).
 
 | Model | Runs | Cost | Time | Planted bugs found | Real bug found |
 |---|---|---|---|---|---|
@@ -98,17 +98,12 @@ thinking.
 | `MiniMax-M3.1-Flash` * | 3 | $0.01–0.02 | 1.7–2.9 min | 9 of 9 | 2 of 3 |
 | `deepseek-flash` | 3 | $0.03 off-peak ($0.06 peak) | 2–3 min | 9 of 9 | 1 of 3 |
 | `grok-4.3` | 3 | $0.03–0.05 | 1–1.5 min | 9 of 9 | 0 of 3 |
-| `MiniMax-M3` | 1 | $0.06 | 5.1 min | 3 of 3 | 0 of 1 |
-| `gpt-6.1-sol` * | 3 | $0.09 | under 1 min | 9 of 9 | 0 of 3 |
-| `gemini-4-argon` * | 3 | $0.09 | 20 s | 9 of 9 | 0 of 3 |
+| `gpt-6.2-sol` * | 3 | $0.09 | 1 min | 9 of 9 | 3 of 3 |
 | `glm-5.3` | 2 | $0.11–0.12 | 3.7 min | 5 of 6 | 0 of 2 |
-| `gpt-6-sol` | 2 | $0.11–0.12 | 1–2 min | 6 of 6 | 2 of 2 |
 | `kimi-k3.1-pro` * | 3 | $0.13–0.17 | 1.5–2.2 min | 9 of 9 | 1 of 3 |
-| `gemini-3.8-flash` | 1 | $0.14 | 1.2 min | 3 of 3 | 0 of 1 |
-| `gemini-3.8-flash --effort high` * | 4 | $0.17–0.23 | 4–6 min | 9 of 9 | 0 of 3 |
-| `gemini-4-argon --effort high` * | 2 | $0.21–0.23 | 2.2–2.4 min | 6 of 6 | 2 of 2 |
-| `kimi-k3` | 1 | $0.25 | 5.5 min | 3 of 3 | 1 of 1 |
+| `gemini-4-hydrogen` * | 3 | $0.14–0.16 | 1 min | 9 of 9 | 1 of 3 |
 | `grok-4.7` | 1 | $0.34 | 9.6 min | 3 of 3 | 1 of 1 |
+| `gemini-4-neon` * | 2 | $0.34–0.40 | 2–2.5 min | 6 of 6 | 2 of 2 |
 
 Unmarked rows: 2026-09-25/26. Reasoning-token counts vary two- to
 threefold between runs of the same request, so read the costs as orders of
@@ -117,39 +112,46 @@ nonexistent bug in each of its three runs, and `glm-5.3-flash` twice judged
 a planted bug's code correct. One diff is not a benchmark. Per-token prices:
 the [skill README's model table](skills/second-opinion/README.md#model-details).
 
-\* Measured 2026-09-29 or 2026-10-23 on a rebuilt copy of the same diff
+\* Measured 2026-10-23 or 2026-12-01 on a rebuilt copy of the same diff
 (the original prompt was not saved), so compare each with its same-day
-control rather than with the unmarked rows: `gpt-6-sol` found the real bug
-in 1 of 2 runs ($0.09–0.10); `MiniMax-M3` in its 1 run, plus a design gap no
-other run found ($0.05, 11 min); `gemini-3.8-flash` did not ($0.04, 20 s).
-On 2026-10-23 `kimi-k3` missed the real bug and one planted bug in both of
-its 2 runs ($0.28, 3.7–4.4 min), and one `kimi-k3.1-pro-highspeed` run
-found the planted bugs but not the real one ($0.22, 44 s).
-One of the four `gemini-3.8-flash --effort high` runs sent nothing for 30
-minutes and failed; the table counts the three that finished. Gemini costs
-without `--effort` count prompt and answer only, since neither model
-reported thought tokens.
+control, where one ran, rather than with the unmarked rows (`gemini-4-neon`
+had none). On 2026-12-01 the controls were
+`gpt-6-sol` (3 runs, $0.09–0.11: the real bug in all three, like
+`gpt-6.2-sol`, but a design gap in 1 of 3 where `gpt-6.2-sol` found it in
+all three) and `gemini-3.8-flash` (1 run, $0.14, 2.8 min: the real bug, but
+one planted bug missed). `gpt-6.2-astra` matched `gpt-6.2-sol` in 2 runs at
+four times the cost ($0.36–0.37). On 2026-10-23 the `MiniMax-M3` control
+found the real bug in its 1 run, plus a design gap no other run found
+($0.05, 11 min), and `kimi-k3` missed the real
+bug and one planted bug in both of its 2 runs ($0.28, 3.7–4.4 min).
 
 What follows from these runs:
 
-- `gpt-6-sol` stays the in-depth default. `gpt-6.1-sol` missed the real bug
-  in all three runs at matched effort; at `--effort xhigh` it caught it in 1
-  of 2, at 30–50% more cost.
+- `gpt-6.2-sol` is the in-depth default: the same price as `gpt-6-sol`,
+  the same catches, and a design gap found in 3 runs of 3 against 1 of 3.
+  It is slower: about 1 minute against 0.5.
+- `gemini-4-hydrogen` is Gemini's default for speed, not for proven better
+  findings: under half the control's time at about its cost per review.
+  It missed the design gap in all 3 runs, and one run claimed test
+  failures without having run the suite.
+  Per token it costs twice `gemini-3.8-flash` until 2027-01-01, when
+  `gemini-3.8-flash` rises to the same price.
+- `gemini-4-neon` is the in-depth Gemini pick, on price: the 2026-10-23
+  `gemini-4-argon --effort high` runs ($0.21–0.23) would cost about
+  $0.42–0.46 at argon's new $4 / $20, against neon's $0.34–0.40. There was
+  no same-day argon run.
 - `MiniMax-M3.1-Flash` became MiniMax's default for cost and speed, not for
   proven better findings.
 - `kimi-k3.1-pro` replaced `kimi-k3` as Kimi's default: in the same-day
   comparison it found at least as much at about half the cost and twice the
-  speed. On the real bug the two tie, counting `kimi-k3`'s September run.
-  Two of the three `kimi-k3.1-pro` runs repeated the "unquoted launch paths"
-  claim, which runs of several models made in September and which is not a
-  live problem; the two `kimi-k3` runs did not.
-- Gemini gets a thinking level only when `--effort` asks for one, and
-  `gemini-4-argon --effort high` is the pick for an in-depth Gemini review.
+  speed. Two of its three runs repeated an "unquoted launch paths" claim,
+  which runs of several models made in September and which is not a live
+  problem.
 
 ## Updates
 
 Provider model lineups change faster than plugin releases. The shipped
-defaults are verified as of 2026-10; when a provider ships a new model, point
+defaults are verified as of 2026-12; when a provider ships a new model, point
 the skill at it with an env var instead of waiting for an update:
 
     export SECOND_OPINION_KIMI_MODEL=...      # likewise _GEMINI_, _OPENAI_,
@@ -157,7 +159,7 @@ the skill at it with an env var instead of waiting for an update:
 
 The override is honored by the runner at launch (build mode), except where
 the skill passes `--model` itself: when you name a model, and when it routes
-an in-depth review to `gpt-6-sol`, which therefore ignores
+an in-depth review to `gpt-6.2-sol`, which therefore ignores
 `SECOND_OPINION_OPENAI_MODEL`. Effort follows
 along on its own — the runner asks every backend but Gemini for
 `reasoning_effort: high` unless `--effort` says otherwise, and that is keyed to

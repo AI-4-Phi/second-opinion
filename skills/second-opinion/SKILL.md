@@ -80,11 +80,13 @@ perspective might surface overlooked issues.
    FAILED naming the path; never route from memory. Add `--effort`
    only to depart from the runner's shared `high` — `low` for a quick or
    cheap check, higher where the backend offers it and the problem earns it
-   (its "Effort" section). Gemini has no shared level: add `--effort high`
-   for it only for an in-depth review. Pass `--model` only in the two
+   (its "Effort" section). Gemini gets no shared level and runs at its
+   model's own default: omit `--effort` for `gemini-4-hydrogen` and
+   `gemini-4-neon` (both default to `high`), and pass `--effort high` for an
+   in-depth review on an older Gemini model the user named. Pass `--model` only in the two
    cases its "Available Backends" names: the user named a model, or the
    chosen routing row names a non-default one (in-depth review →
-   `gpt-6-sol`).
+   `gpt-6.2-sol`).
 4. **Pick a fresh WORKDIR, per provider.** Every file this step writes is
    named for the provider step 3 chose — `prompt-<provider>.txt`,
    `launch-<provider>.txt`, and (in the launch command itself)
@@ -300,8 +302,8 @@ In this shape:
     2. What edge cases might I be missing?
     3. Is there a simpler solution I'm overlooking?
 
-Context budgets (2026-10-23; each provider's `/models` where it reports one,
+Context budgets (2026-12-01; each provider's `/models` where it reports one,
 else its docs): every default model takes ~1M tokens; xAI's non-default
-`grok-4.7` takes 500k. Cost rises with size for xAI, OpenAI and `MiniMax-M3` (see
+`grok-4.7` takes 500k. Cost rises with size for xAI and OpenAI (see
 the long-documents row in `routing.md`), so for very large content include
 only the relevant sections where you can.

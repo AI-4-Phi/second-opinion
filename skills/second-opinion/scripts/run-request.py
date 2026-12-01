@@ -51,13 +51,16 @@ start a request that is too big or too slow for a foreground call unless
 conditions:
 
   * the serialized request body >= 32768 bytes, or
-  * reasoning_effort is high / xhigh / max (gemini: thinkingLevel high), or
+  * reasoning_effort is high / xhigh / max (gemini: thinkingLevel high/xhigh), or
   * the model reasons at high or above when the request does not set
     reasoning_effort (the kimi K3 ids, which default to max; both deepseek models and
     grok-4.7, which default to high) — such a request is wire-identical to the
     explicit high/xhigh/max the line above already blocks; kimi-k3 measured at
     ~460s for a 10 KB prompt vs ~90s at "low". Reachable in legacy mode only:
-    build mode always resolves an effort for these providers.
+    build mode always resolves an effort for these providers, or
+  * gemini sets no thinkingLevel and the model thinks at high by default
+    (gemini-4-hydrogen, gemini-4-neon) — in both modes, since build mode
+    sends gemini no level unless --effort names one.
 
 Since DEFAULT_EFFORT is "high", a build-mode call that does not pass --effort
 trips the first effort condition by design — the default IS a long-path
@@ -245,15 +248,24 @@ HIGH_EFFORTS = {"high", "xhigh", "max"}
 # recommends them, and grok-4.3 stays out (its /models default is "low").
 HIGH_EFFORT_BY_DEFAULT = {"kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed",
                           "deepseek-v4-pro", "deepseek-flash", "grok-4.7"}
+# The gemini counterpart: models that think at high with no thinkingLevel.
+# Google's thinking docs give high as the unset default for these two, and
+# both spent 10-17k thought tokens on the bake-off review without a level
+# (2026-12-01); argon and 3.8-flash default to medium and stay out. Thought
+# counts do not prove the level (3.8-flash at medium spent 28k), so this rests
+# on the docs, unlike HIGH_EFFORT_BY_DEFAULT: a wrong entry here only refuses
+# a foreground run, while a missing one lets a slow run die at the 10-minute
+# foreground kill.
+GEMINI_HIGH_BY_DEFAULT = {"gemini-4-hydrogen", "gemini-4-neon"}
 
 # --- build mode (0.2.0) ---
 # The runner assembles the request itself from a prompt file; the fork no
 # longer hand-builds request.json. Single authoritative home for per-provider
 # default models (SKILL.md keeps routing guidance and alternatives only).
-# Every default verified 2026-10-23 against the provider's GET /models and by
-# a live completion through this runner at the shared "high". openai's default
-# is the quick-check tier; routing.md routes in-depth reviews to gpt-6-sol with an explicit --model (gpt-6.1-sol,
-# verified 2026-09-29, is a same-price alternative — see routing.md). Override
+# Every default verified 2026-12-01 against the provider's GET /models and by
+# a live completion through this runner at the shared "high" (gemini: its own
+# thinking default). openai's default is the quick-check tier; routing.md
+# routes in-depth reviews to gpt-6.2-sol with an explicit --model. Override
 # without a release via SECOND_OPINION_<PROVIDER>_MODEL — read here, in build
 # mode only; legacy mode never reads env for its model.
 DEFAULT_MODELS = {
@@ -263,7 +275,7 @@ DEFAULT_MODELS = {
     "xai":      "grok-4.3",
     "zai":      "glm-5.3",
     "minimax":  "MiniMax-M3.1-Flash",
-    "gemini":   "gemini-3.8-flash",
+    "gemini":   "gemini-4-hydrogen",
 }
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # One reasoning level for every backend that has the parameter, so a review is
@@ -276,7 +288,7 @@ DEFAULT_EFFORT = "high"
 # gemini's own reasoning control, generationConfig.thinkingConfig.thinkingLevel,
 # sent only when --effort asks for it. Why there is no default: api-reference.md,
 # "Gemini backend".
-GEMINI_THINKING_LEVELS = ("low", "medium", "high")
+GEMINI_THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 
 # --- PII redaction (0.6.0) ---
 # Every outgoing body, in both modes, is scanned for identifiers a regex can
@@ -547,9 +559,10 @@ def resolve_effort(provider, flag_value):
     the body). Absent: DEFAULT_EFFORT for every provider but gemini, which
     then gets no thinking control and decides for itself. gemini has no
     reasoning_effort; build_request sends an explicit level as its
-    thinkingLevel, which takes only low|medium|high (verified 2026-10-23:
-    "xhigh" is a 400), so xhigh/max are refused here for gemini rather than
-    sent to fail. Why gemini gets no default: GEMINI_THINKING_LEVELS.
+    thinkingLevel, which takes low|medium|high|xhigh on gemini-4-hydrogen
+    and gemini-4-neon (verified 2026-12-01, live probes; on
+    gemini-3.8-flash and gemini-4-argon xhigh is a 400, 2026-10-23), so max
+    is refused here for gemini rather than sent to fail. Why gemini gets no default: GEMINI_THINKING_LEVELS.
 
     Provider-keyed, deliberately — the model is not even a parameter here. The
     earlier rule was model-keyed because the injection was a *protection*
@@ -563,7 +576,7 @@ def resolve_effort(provider, flag_value):
     (2026-09-25) although Moonshot documents the parameter for the K3 series only.
 
     Per-provider tier validity is still not checked here (glm-5.3 has no
-    "medium"), except gemini's xhigh/max above: the provider's 400, when it
+    "medium"), except gemini's max above: the provider's 400, when it
     sends one, is the authority, which keeps a decay-prone table out of the
     code. Not every provider sends one: the Kimi K3 ids return 200 for an
     invented level (2026-10-23). DEFAULT_EFFORT is chosen to be valid
@@ -614,8 +627,10 @@ def build_request(provider, model, effort, prompt):
     return obj
 
 
-def gate_reasons(request_obj, size):
+def gate_reasons(request_obj, size, url_model=None):
     """Why this request is long-path only, as (kind, text) pairs.
+
+    url_model is gemini's model, which travels in the URL, not the body.
 
     Empty list = safe to run synchronously. The kind lets the refusal message
     suggest a remedy that actually applies: telling a caller to lower
@@ -625,7 +640,7 @@ def gate_reasons(request_obj, size):
     reasons = []
     if size >= GATE_BYTES:
         reasons.append(("size", "request body is %d bytes (>= %d)" % (size, GATE_BYTES)))
-    model = request_obj.get("model") or ""
+    model = request_obj.get("model") or url_model or ""
     effort = request_obj.get("reasoning_effort")
     thinking = request_obj.get("generationConfig")
     thinking = thinking.get("thinkingConfig") if isinstance(thinking, dict) else None
@@ -634,7 +649,10 @@ def gate_reasons(request_obj, size):
         reasons.append(("effort", "reasoning_effort=%s" % effort))
     elif isinstance(level, str) and level.lower() in HIGH_EFFORTS:
         reasons.append(("effort", "thinkingLevel=%s" % level))
-    elif effort is None and model in HIGH_EFFORT_BY_DEFAULT:
+    elif url_model and level is None and model in GEMINI_HIGH_BY_DEFAULT:
+        reasons.append(("effort", "%s thinks at high server-side and the "
+                                  "request does not set thinkingLevel" % model))
+    elif effort is None and not url_model and model in HIGH_EFFORT_BY_DEFAULT:
         reasons.append(("effort", "%s reasons at high or above server-side and "
                                   "the request does not set reasoning_effort"
                                   % model))
@@ -982,7 +1000,8 @@ def main():
     body = json.dumps(request_obj).encode()
 
     request_bytes = len(body)  # gate size, before any stream fields are injected
-    blocked = gate_reasons(request_obj, request_bytes)
+    blocked = gate_reasons(request_obj, request_bytes,
+                           gemini_model if provider == "gemini" else None)
     if blocked and not long_ok:
         kinds = {kind for kind, _ in blocked}
         remedies = []
@@ -990,7 +1009,7 @@ def main():
             remedies.append("trim the prompt below %d bytes" % GATE_BYTES)
         if "effort" in kinds:
             remedies.append('set %s to "low"' % (
-                "thinkingLevel" if any(text.startswith("thinkingLevel=")
+                "thinkingLevel" if any("thinkingLevel" in text
                                        for _, text in blocked)
                 else "reasoning_effort"))
         origin = (" (provider %s, model %s)" % (provider, model)) if build else ""

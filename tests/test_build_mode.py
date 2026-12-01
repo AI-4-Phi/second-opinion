@@ -129,7 +129,7 @@ class ResolveModelTests(HelperGuard):
         self.assertEqual(mod.DEFAULT_MODELS, {
             "kimi": "kimi-k3.1-pro", "openai": "gpt-6-luna",
             "deepseek": "deepseek-flash", "xai": "grok-4.3", "zai": "glm-5.3",
-            "minimax": "MiniMax-M3.1-Flash", "gemini": "gemini-3.8-flash"})
+            "minimax": "MiniMax-M3.1-Flash", "gemini": "gemini-4-hydrogen"})
 
 
 class ResolveEffortTests(HelperGuard):
@@ -143,16 +143,14 @@ class ResolveEffortTests(HelperGuard):
         self.assertIn("low|medium|high|xhigh|max", envelope["detail"])
 
     def test_gemini_takes_its_thinking_levels(self):
-        for level in ("low", "MEDIUM", "high"):
+        for level in ("low", "MEDIUM", "high", "xhigh"):
             self.assertEqual(mod.resolve_effort("gemini", level),
                              level.lower())
 
-    def test_gemini_refuses_levels_past_high(self):
-        for level in ("xhigh", "max"):
-            _, envelope, code = call_helper(mod.resolve_effort, "gemini",
-                                            level)
-            self.assertEqual(code, 2)
-            self.assertIn("low|medium|high", envelope["detail"])
+    def test_gemini_refuses_max(self):
+        _, envelope, code = call_helper(mod.resolve_effort, "gemini", "max")
+        self.assertEqual(code, 2)
+        self.assertIn("low|medium|high|xhigh", envelope["detail"])
 
     def test_absent_effort_injects_the_default_everywhere(self):
         for provider in mod.PROVIDERS:
@@ -231,7 +229,7 @@ class BuildRequestTests(HelperGuard):
             "contents": [{"parts": [{"text": "p"}]}]})
 
     def test_gemini_effort_becomes_thinking_level(self):
-        obj = mod.build_request("gemini", "gemini-3.8-flash", "high", "p")
+        obj = mod.build_request("gemini", "gemini-4-hydrogen", "high", "p")
         self.assertEqual(obj["generationConfig"],
                          {"thinkingConfig": {"thinkingLevel": "high"}})
         self.assertNotIn("reasoning_effort", obj)
@@ -474,6 +472,28 @@ class GeminiBuildTests(_BuildFixture, unittest.TestCase):
         self.assertEqual(self.sent()["generationConfig"],
                          {"thinkingConfig": {"thinkingLevel": "high"}})
 
+    def test_explicit_xhigh_sends_thinking_level_xhigh(self):
+        envelope, code = self.run_gemini(["--effort", "xhigh"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent()["generationConfig"],
+                         {"thinkingConfig": {"thinkingLevel": "xhigh"}})
+
+    def test_explicit_xhigh_without_long_is_gate_refused(self):
+        prompt = self.write_prompt()
+        envelope, code = run_main(
+            ["--prompt-file", prompt, "--effort", "xhigh", "gemini",
+             self.base], {"GEMINI_API_KEY": "k"})
+        self.assertEqual(code, 2)
+        self.assertIn("thinkingLevel=xhigh", envelope["detail"])
+
+    def test_default_model_without_long_is_gate_refused(self):
+        prompt = self.write_prompt()
+        envelope, code = run_main(["--prompt-file", prompt, "gemini",
+                                   self.base], {"GEMINI_API_KEY": "k"})
+        self.assertEqual(code, 2)
+        self.assertIn("long-path request refused", envelope["detail"])
+        self.assertIn('set thinkingLevel to "low"', envelope["detail"])
+
     def test_effort_low_sends_thinking_level_low_and_passes_gate(self):
         url = self.start_server(lambda h: h.send_json(200, {
             "candidates": [{"finishReason": "STOP",
@@ -500,12 +520,12 @@ class GeminiBuildTests(_BuildFixture, unittest.TestCase):
     def test_url_carries_resolved_default_model(self):
         envelope, code = self.run_gemini()
         self.assertEqual(code, 0)
-        self.assertIn("gemini-3.8-flash", _Handler.requests[0][0])
+        self.assertIn("gemini-4-hydrogen", _Handler.requests[0][0])
         body = self.sent()
         self.assertIn("systemInstruction", body)
         self.assertIn("contents", body)
         self.assertNotIn("model", body)
-        self.assertEqual(envelope["model"], "gemini-3.8-flash")
+        self.assertEqual(envelope["model"], "gemini-4-hydrogen")
 
     def test_env_override_resolves_url_model(self):
         envelope, code = self.run_gemini(
@@ -524,7 +544,7 @@ class GeminiBuildTests(_BuildFixture, unittest.TestCase):
             ["--long", "--prompt-file", prompt, "gemini", self.base])
         self.assertEqual(code, 2)
         self.assertIn("GEMINI_API_KEY not set", envelope["detail"])
-        self.assertIn("gemini-3.8-flash", envelope["detail"])
+        self.assertIn("gemini-4-hydrogen", envelope["detail"])
 
 
 class BodyShapeTests(_BuildFixture, unittest.TestCase):
@@ -576,7 +596,7 @@ class BuiltGateTests(_BuildFixture, unittest.TestCase):
             {"GEMINI_API_KEY": "k"})
         self.assertEqual(code, 2)
         self.assertIn("long-path request refused", envelope["detail"])
-        self.assertIn("gemini-3.8-flash", envelope["detail"])
+        self.assertIn("gemini-4-hydrogen", envelope["detail"])
 
 
 class RequestArtifactTests(_BuildFixture, unittest.TestCase):
@@ -672,7 +692,7 @@ class RequestArtifactTests(_BuildFixture, unittest.TestCase):
             self.assertEqual(code, 0)
             _e, code = run_main(
                 ["--long", "gemini", self.artifact, self.base,
-                 "gemini-3.8-flash"], env)
+                 "gemini-4-hydrogen"], env)
             self.assertEqual(code, 0)
         self.assertEqual(_Handler.requests[0][0], _Handler.requests[1][0])
         self.assertEqual(self.sent(0), self.sent(1))

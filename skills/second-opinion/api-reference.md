@@ -40,7 +40,7 @@ hand-driving legacy mode — with the old hand-built-body recipes retired (see
 `--model` → `SECOND_OPINION_<PROVIDER>_MODEL` (empty or whitespace-only counts
 as unset) → `DEFAULT_MODELS` in the runner — the authoritative home for
 per-provider defaults (`scripts/run-request.py`; every default verified
-2026-10-23 against the provider's `GET /models` and a live completion). Only `--prompt-file` runs resolve this way; legacy mode
+2026-12-01 against the provider's `GET /models` and a live completion). Only `--prompt-file` runs resolve this way; legacy mode
 never reads the env var.
 
 `--effort` takes `low`, `medium`, `high`, `xhigh`, or `max`, case-insensitive,
@@ -256,14 +256,22 @@ or too slow, so the runner refuses to start one as a `usage_error` prefixed
 running in the background. Blocking conditions (any one is enough):
 
 - the serialized request body is >= 32768 bytes;
-- `reasoning_effort` is `high`, `xhigh`, or `max`;
+- `reasoning_effort` is `high`, `xhigh`, or `max` (gemini: `thinkingLevel`
+  `high` or `xhigh`);
 - the resolved model is in `HIGH_EFFORT_BY_DEFAULT` (`kimi-k3`,
   `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `deepseek-v4-pro`,
   `deepseek-flash`, `grok-4.7`) and no `reasoning_effort`
   was set — those models reason at `high` or above when the field is absent
   (the Kimi ids at `max`, the others at `high`), which makes the request
   wire-identical to the condition above. Only reachable in legacy mode: build
-  mode always resolves an effort.
+  mode always resolves an effort;
+- gemini, with no `thinkingLevel`, on a model in `GEMINI_HIGH_BY_DEFAULT`
+  (`gemini-4-hydrogen`, `gemini-4-neon`), which think at `high` when unset.
+  Reachable in both modes, since build mode sends gemini no level unless
+  `--effort` names one: a direct foreground run passes `--effort low`.
+  Unlike the set above, this one rests on Google's docs (thought-token counts
+  cannot prove a level): a wrong entry only refuses a foreground run, while a
+  missing one lets a slow run die at the 10-minute foreground kill.
 
 Because `DEFAULT_EFFORT` is `high`, the second condition fires on **every**
 build-mode call that passes no `--effort`. That is the design, not an
@@ -396,7 +404,7 @@ other backends do not need them here.
 
 ### Models
 
-Verified 2026-10-23 — each id listed by the
+Verified 2026-12-01 — each id listed by the
 provider's `GET /models` and answered a live completion through the runner at
 the shared `high` (Gemini at its own thinking default). Prices live in the skill README's model table; measured
 per-review costs in the root README's Cost section. To change a backend's default without
@@ -406,17 +414,14 @@ editing the skill, set `SECOND_OPINION_<PROVIDER>_MODEL` (see
 | Provider | Model | Role |
 |---|---|---|
 | Kimi | `kimi-k3.1-pro` | flagship (**default**; released 2026-10-23, a post-trained K3 at two thirds of its price); 1M ctx; always-on reasoning |
-| Kimi | `kimi-k3` | the previous default; 1M ctx; always-on reasoning |
 | OpenAI | `gpt-6-luna` | cheap tier (**default**); 1.05M ctx (its predecessor `gpt-5.6-luna` was tier-gated on some keys — see the flaky-401 section) |
-| OpenAI | `gpt-6-sol` | flagship; the in-depth pick; 1.05M ctx |
-| OpenAI | `gpt-6.1-sol` | successor to `gpt-6-sol` (2026-09-29), same price, 1.05M ctx; available but not yet the in-depth pick — see the naming traps below, and the root README's Cost section for why |
+| OpenAI | `gpt-6.2-sol` | flagship; the in-depth pick (released 2026-11-17); 1.05M ctx |
 | DeepSeek | `deepseek-flash` | **default** (DeepSeek-V4.1-Flash, the 2026-10-17 `-1017` snapshot per DeepSeek's news; the response's `model` field says only `deepseek-flash`); 1M ctx |
 | xAI | `grok-4.3` | **default**; 1M ctx |
-| xAI | `grok-4.7` | newer, dearer; 500k ctx |
+| xAI | `grok-4.7` | newer, dearer, not recommended; 500k ctx |
 | z.AI | `glm-5.3` | **default**; 1M ctx |
-| z.AI | `glm-5.3-flash` | cheap tier; 1M ctx |
-| MiniMax | `MiniMax-M3.1-Flash` | **default** since 0.6.0 (released 2026-10-19), half `MiniMax-M3`'s price; 1M ctx; reasoning arrives in `reasoning_content`, not as `<think>` in content (2026-10-23) |
-| MiniMax | `MiniMax-M3` | the previous default; 1M ctx; `<think>` quirk below |
+| z.AI | `glm-5.3-flash` | cheap tier, not recommended; 1M ctx |
+| MiniMax | `MiniMax-M3.1-Flash` | **default** since 0.6.0 (released 2026-10-19); 1M ctx; reasoning arrives in `reasoning_content`, not as `<think>` in content (2026-10-23) |
 
 Naming traps (verified 2026-09-25 unless dated):
 
@@ -430,14 +435,14 @@ Naming traps (verified 2026-09-25 unless dated):
   `reasoning_effort` (it accepts the field and ignores it), and on a 121 KB
   branch diff it hit its output-token cap before any review text arrived
   (`output_cap`).
-- GPT-6 has `-sol`, `-luna` and `-astra`; there is no `gpt-6-terra` and no
-  bare `gpt-6`. `gpt-5.6-sol` is still listed, at twice `gpt-6-sol`'s price.
-- GPT-6.1 exists only as `-sol`, released 2026-09-29; an expected
-  `gpt-6.1-astra` release was cancelled the day before (2026-09-28) over
-  safety-eval regressions, and there is no `gpt-6.1-luna`. `gpt-6.1-sol`
-  also drops the
-  `none` effort tier that `gpt-6-sol`/`-luna` still accept — see the
-  `reasoning_effort` table below.
+- OpenAI's tiers, cheapest first: `-luna`, `-terra`, `-sol`, `-astra`.
+  The newest of each (2026-12-01): `gpt-6-luna` (no 6.1 or 6.2 Luna),
+  `gpt-6.1-terra` ($1 / $5, ten times Luna's price), `gpt-6.2-sol`, and
+  `gpt-6.2-astra` ($8 / $40; as good as `gpt-6.2-sol` on the bake-off at
+  four times the cost). There is no bare `gpt-6`. Older Sol and Astra ids
+  stay listed: name the newest.
+- The 6.2 models drop both ends of the effort ladder: `none` and `max` are a
+  400 (see the `reasoning_effort` table below).
 - A verification trap, not an ID trap: probing OpenAI's `reasoning_effort`
   ladder with an invalid value only gives the right answer on the endpoint
   and parameter shape this runner
@@ -453,10 +458,14 @@ Naming traps (verified 2026-09-25 unless dated):
   `model: deepseek-flash`. The
   older `deepseek-chat`/`deepseek-reasoner` aliases likewise resolve to the
   flash tier (verified 2026-08-22). Always name a current id.
+- `glm-5.4` (2026-11-23) is on z.AI's `/models` but a completion returns 403,
+  code 1220, "You do not have permission" (2026-12-01): z.AI's docs say the
+  API opens after a security assessment, and no API price is published.
 - `glm-5.3-prime` appears on aggregator listings but not on the z.AI endpoint:
   a completion returns 400, "Unknown Model".
 - Ignore xAI's `grok-4.20-*`, `grok-build-*` and `grok-imagine-*` entries.
-  `grok-4.5` and `grok-4.6` are still listed, at `grok-4.7`'s price.
+  `grok-4.5` and `grok-4.6` are still listed, at `grok-4.7`'s price: name
+  `grok-4.7`.
 - For z.AI and MiniMax, `GET /models` on the endpoint host lists the
   candidates for *your* key — but **a listing is not access**, so before
   promoting a newer id, run one live completion on it. `glm-5.3` was listed on
@@ -545,32 +554,33 @@ the same `DEFAULT_EFFORT` (`high`) to all of them unless `--effort` says
 otherwise (see "Model and effort resolution" above). Gemini gets an explicit
 `--effort` as `generationConfig.thinkingConfig.thinkingLevel`, and nothing
 when `--effort` is omitted. Accepted levels, which
-are **not** uniform:
+are **not** uniform. The table covers the ids listed above; for an older id
+reached by `--model` or an override, probe its ladder with an invalid level
+(see the naming traps):
 
 | Backend | Accepted levels | Verified |
 |---|---|---|
-| Kimi `kimi-k3.1-pro`, `-highspeed`, `kimi-k3` | `low`, `high`, `max` per `/models`; always reasons regardless. Not enforced: `medium` and an invented level also return 200 | 2026-10-23, `GET /v1/models` and live probes |
-| OpenAI `gpt-6-sol`, `gpt-6-luna` | `none`, `low`, `medium`, `high`, `xhigh` — no `max` | 2026-09-25, the 400 names the set |
-| OpenAI `gpt-6.1-sol` | `low`, `medium`, `high`, `xhigh` — no `none`, no `max` | 2026-09-29, the 400 names the set (see the naming traps above for the endpoint this must be probed on) |
+| Kimi `kimi-k3.1-pro`, `-highspeed` | `low`, `high`, `max` per `/models`; always reasons regardless. Not enforced: `medium` and an invented level also return 200 | 2026-10-23, `GET /v1/models` and live probes |
+| OpenAI `gpt-6-luna` | `none`, `low`, `medium`, `high`, `xhigh` — no `max` | 2026-09-25, the 400 names the set |
+| OpenAI `gpt-6.2-sol` | `low`, `medium`, `high`, `xhigh` — no `none`, no `max` | 2026-12-01, the 400 names the set (see the naming traps above for the endpoint this must be probed on) |
 | DeepSeek `deepseek-flash`, `deepseek-v4-pro` | `low`, `high`, `max` per `/models`; `medium` and `xhigh` also return 200 and carry `high`'s prompt overhead on `deepseek-v4-pro` | 2026-09-25 |
 | z.AI `glm-5.3`, `-flash`, `-flashx` | `low`, `high`, `max` — no `medium`, no `xhigh` | 2026-08-23 and 2026-09-25, error 1210 names the set |
-| MiniMax `MiniMax-M3` | every level returns 200; effect unestablished | 2026-08-23 |
 | MiniMax `MiniMax-M3.1-Flash` (default) | `low`, `medium`, `high`, `xhigh`, `max` — `none` is a 400 ("requires adaptive thinking"); MiniMax's docs give `max` as its unset default (not wire-verified, so not in `HIGH_EFFORT_BY_DEFAULT`) | 2026-10-23, the 400 names the set |
 | xAI `grok-4.3` | `none`, `low`, `medium`, `high`, `xhigh` | 2026-09-25, `GET /v1/models`; `high` ran through the runner 2026-09-26 |
 | xAI `grok-4.7` | `low`, `medium`, `high`, `xhigh` — no `none`, no `max` | 2026-09-25, `GET /v1/models` and the 400 |
-| Gemini `gemini-3.8-flash`, `gemini-4-argon` | `thinkingLevel` `low`, `medium`, `high` — `xhigh` is a 400 and `minimal` "not supported for this model"; the runner refuses `xhigh`/`max` for gemini itself. Google's thinking page gives `medium` as the unset default for both (not wire-verified) | 2026-10-23, live probes |
+| Gemini `gemini-4-hydrogen`, `gemini-4-neon` | `thinkingLevel` `low`, `medium`, `high`, `xhigh` (an invented level is a 400); the runner refuses `max` for gemini itself. Google's thinking page gives `high` as the unset default for both (not wire-verified; both reported 10–17k thought tokens on the bake-off review without a level) | 2026-12-01, live probes |
 
 `low` and `high` are the levels every backend accepts; `high`, the higher,
 is the shared default. `none` exists at the API on some models, but `--effort`
 does not offer it. Per-provider validity is still not checked in code,
-except gemini's `xhigh`/`max`, which the runner refuses before sending: an
+except gemini's `max`, which the runner refuses before sending: an
 unaccepted level surfaces as the provider's own 400, classified
 `bad_request`.
 
 **Where the vendor defaults sit** — which is what a *legacy* body with the
 field absent gets, since build mode always resolves an effort. They differ
 enough to be the reason a shared default exists at all: OpenAI's docs give
-`medium` for `gpt-6-sol` (not wire-verified), and `gpt-6-luna`'s is
+`medium` for the 6.2 models (not wire-verified), and `gpt-6-luna`'s is
 unverified (OpenAI's `/models` reports no effort metadata); DeepSeek's is
 `high` (measured below); **the Kimi K3 ids default to `max`** server-side; z.AI's
 docs say `max` (not wire-verified); xAI's `/models` gives `low` for
@@ -631,27 +641,26 @@ Response text can span multiple `parts` (thinking models emit
 `thoughtSignature`-only parts), so extraction joins all `.text` parts — the
 runner does this.
 
-Models (verified 2026-10-23): `gemini-3.8-flash` (default; 1M ctx; free
-tier) and `gemini-4-argon` (Google's flagship, GA 2026-10-13; 1M ctx; paid
-keys only, so an override to it fails on a free-tier key). `/models` gives
-argon an output limit of 32,768 tokens where Google's model page says
-65,536; no run has reached either.
+Models (verified 2026-12-01): `gemini-4-hydrogen` (default; GA
+2026-11-12; 1M ctx; free tier) and `gemini-4-neon` (in-depth; GA
+2026-11-18; 1M ctx; paid keys only, so an override to it fails on a
+free-tier key). Google also lists `gemini-4-carbon` and `gemini-4-argon`
+($4 / $20, dearer than neon since their introductory price ended
+2026-11-30; carbon untested here) and the older `gemini-3.8-flash`, whose price
+doubles to hydrogen's on 2027-01-01. On argon and 3.8-flash
+`thinkingLevel: xhigh` is a 400 (2026-10-23; carbon not probed), which the
+runner no longer catches itself: an override to one of them takes `--effort`
+up to `high` only, and `xhigh` comes back as the provider's `bad_request`.
 
-Without `--effort` the runner sends Gemini no thinking control, so the
-model decides how much to think, and the amount varies widely. On
-2026-09-25 `gemini-3.8-flash` spent 27k thought tokens on a 121 KB diff
-review. On 2026-10-23 both models reported no thought tokens on a copy of
-that review rebuilt on 2026-09-29 (about 20 s each), while a small arithmetic prompt the same day drew
-4–5k (`gemini-3.8-flash`) and about 500 (`gemini-4-argon`). The same day, on
-that review: at `thinkingLevel: high`, `gemini-4-argon` (2 runs, 12–14k
-thought tokens, about 2.3 min, ~$0.22) found a real bug that it missed in
-all 3 runs without. `gemini-3.8-flash` at `high` (4 runs) cost 4–6 times
-more than unset, took 4–6 minutes, still missed that bug, and one run sent
-nothing for 30 minutes and failed as `timeout_budget`; at `medium` (2 runs)
-it cost 3 times more, for no gain either. Hence no default level for
-gemini: pass `--effort high` for depth, best on `gemini-4-argon`. One
-consequence: a gemini run without `--effort` passes the gate's effort check,
-although its own thinking can make it slow (the 27k-token run above).
+Without `--effort` the runner sends Gemini no thinking control, so each
+model runs at its own default. For the two models above that is `high`
+(Google's docs): on the 121 KB bake-off review (2026-12-01) hydrogen spent
+10–12k thought tokens in about 1 minute (~$0.15), and neon 14–17k in about
+2 minutes (~$0.37). Older Gemini models defaulted to `medium` and spent
+anywhere from zero to 27k thought tokens on the same review, which is why
+the runner sets no default level for gemini. Because the two models above
+think at `high` unset, the gate treats a run on them without `--effort` as
+long-path (see the gate's blocking conditions).
 
 Avoid the `gemini-pro-latest` and `gemini-flash-latest` aliases: they move, so nothing can be verified against
 them. Do NOT use the `gemini` CLI — its OAuth route hits persistent 429

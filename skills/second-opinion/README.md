@@ -10,7 +10,7 @@ plans, writing, or any work product.
 
 Name the file (or a saved diff): the skill runs in a fork that cannot see the
 conversation. The skill defaults to OpenAI: `gpt-6-luna` for quick and general-purpose
-checks, and `gpt-6-sol` for an in-depth review (a spec, plan, pre-merge diff or
+checks, and `gpt-6.2-sol` for an in-depth review (a spec, plan, pre-merge diff or
 completed implementation, or whenever you ask for depth). To use another
 backend, mention it:
 
@@ -77,13 +77,13 @@ than a guarantee. Details: [api-reference.md](api-reference.md#pii-redaction).
 
 ## Model details
 
-Verified 2026-10-23: each model is listed by its
+Verified 2026-12-01: each model is listed by its
 provider's `/models` and answered a live completion at the shared `high`
 (Gemini at its own thinking default). "Best for" follows
 the maintainer's ranking, informed by the measured reviews in the root
 README's Cost section.
 Prices are first-party list prices in USD per million tokens, uncached input /
-output, read 2026-10-23. They change, so check the provider's page before
+output, read 2026-12-01. They change, so check the provider's page before
 you rely on one. Models churn faster than skill releases — see "Changing
 default models" below to adapt without waiting for one. "(default)" marks
 each provider's default model; the skill's default backend is OpenAI. What a
@@ -92,19 +92,16 @@ whole review costs: the root README's [Cost](../../README.md#cost) section.
 | Backend | Model | Best for | $/M in / out | Notes |
 |---------|-------|----------|--------------|-------|
 | Kimi | `kimi-k3.1-pro` (default) | Second in-depth opinion (third for specs and docs) | $2.00 / $10.00 | 1M ctx; always-on thinking; released 2026-10-23 |
-| Kimi | `kimi-k3` | Previous default; slower and dearer | $3.00 / $15.00 | 1M ctx; always-on thinking |
-| OpenAI | `gpt-6-luna` (default) | Quick and general-purpose checks; first pick for a fast review | $0.10 / $0.50 up to 272k | 1.05M ctx; above 272k input tokens, 2x input and 1.5x output; its predecessor was tier-gated on some keys — if yours is refused, set `SECOND_OPINION_OPENAI_MODEL=gpt-6-sol` |
-| OpenAI | `gpt-6-sol` | In-depth review, first pick | $2.00 / $10.00 up to 272k | 1.05M ctx; above 272k, 2x input and 1.5x output |
-| OpenAI | `gpt-6.1-sol` | Same-price alternative to `gpt-6-sol`; not the default | $2.00 / $10.00 up to 272k | 1.05M ctx; above 272k, 2x input and 1.5x output; released 2026-09-29. Why it's not the default: root README's Cost section |
+| OpenAI | `gpt-6-luna` (default) | Quick and general-purpose checks; first pick for a fast review | $0.10 / $0.50 up to 272k | 1.05M ctx; above 272k input tokens, 2x input and 1.5x output; its predecessor was tier-gated on some keys — if yours is refused, set `SECOND_OPINION_OPENAI_MODEL=gpt-6.2-sol` |
+| OpenAI | `gpt-6.2-sol` | In-depth review, first pick | $2.00 / $10.00 up to 272k | 1.05M ctx; above 272k, 2x input and 1.5x output; released 2026-11-17 |
 | DeepSeek | `deepseek-flash` (default) | Cheap independent opinion | $0.15 / $0.60 off-peak, $0.30 / $1.20 peak | 1M ctx; peak is 01–04 and 06–10 UTC on weekdays |
 | xAI | `grok-4.3` (default) | Cheap, fast opinion — check its findings | $1.25 / $2.50 up to 200k, $2.50 / $5.00 above | 1M ctx; reported bugs that were not there (root README, Cost) |
 | xAI | `grok-4.7` | Not recommended: slow and expensive | $2.00 / $6.00 up to 200k, $4.00 / $12.00 above | 500k ctx |
 | z.AI | `glm-5.3` (default) | Second in-depth opinion for specs and docs (the maintainer's pick), third otherwise | $1.40 / $4.40 | 1M ctx |
 | z.AI | `glm-5.3-flash` | Not recommended for reviews | $0.15 / $0.50 | 1M ctx; judged a planted bug's code correct (root README, Cost) |
 | MiniMax | `MiniMax-M3.1-Flash` (default) | Cheap, fast independent opinion | $0.15 / $0.60 | 1M ctx; released 2026-10-19; one price at every length |
-| MiniMax | `MiniMax-M3` | Previous default; slower and dearer | $0.30 / $1.20 | 1M ctx; price doubles above 512k input tokens |
-| Gemini | `gemini-3.8-flash` (default) | Fast review, second pick | $0.75 / $3.75 until 2026-12-31, then $1.50 / $7.50 | 1M ctx; free tier per Google's pricing page |
-| Gemini | `gemini-4-argon` | In-depth Gemini review, with `--effort high` | $2.00 / $10.00 until 2026-11-30, then $4.00 / $20.00 | 1M ctx; Google's flagship, GA 2026-10-13; paid keys only |
+| Gemini | `gemini-4-hydrogen` (default) | Fast review, second pick | $1.50 / $7.50 | 1M ctx; GA 2026-11-12; free tier per Google's pricing page |
+| Gemini | `gemini-4-neon` | In-depth Gemini review | $3.00 / $15.00 | 1M ctx; GA 2026-11-18; paid keys only |
 
 Kimi has the highest per-token price of the defaults and always reasons;
 reserve it for in-depth work. For a quick or cheap check
@@ -114,8 +111,9 @@ use the OpenAI default (`gpt-6-luna`), DeepSeek's, MiniMax's or xAI's default.
 `reasoning_effort: high`, so each gets the same requested level whichever
 one you route to — `high` is the highest level all of them accept (`xhigh`
 and `max` are not offered everywhere, and `glm-5.3` has no `medium`).
-Gemini decides its own thinking unless `--effort` names a level,
-which it receives as its thinking level (`low`, `medium` or `high`). Pass `--effort low` for a quick check. Because `high` is a
+Gemini runs at its model's own thinking default (`high` for both Gemini
+models above) unless `--effort` names a level, which it receives as its
+thinking level (`low`, `medium`, `high` or `xhigh`). Pass `--effort low` for a quick check. Because `high` is a
 long-path level, a run that does not pass `--effort` must also pass `--long`;
 the skill's own launch command always does.
 
@@ -131,7 +129,7 @@ When a provider ships a new model, set an env var instead of editing the skill:
 The override is honored by the runner at launch, in build mode — not by the
 skill. When the skill composes a launch command it adds `--model` only when
 you named a model (a built-in default included, so your named model wins over
-an env override) or when it routes an in-depth review to `gpt-6-sol`, which
+an env override) or when it routes an in-depth review to `gpt-6.2-sol`, which
 therefore ignores `SECOND_OPINION_OPENAI_MODEL`. Otherwise an env-var override
 takes effect on its own, with no `--model` flag needed. Effort needs no special
 handling: the runner's default is keyed to the provider, not to the model id,
