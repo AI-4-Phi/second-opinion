@@ -16,8 +16,8 @@ itself), and `run-request.py`, which both skills launch.
   build mode (model resolution: `--model` > env > `DEFAULT_MODELS`); legacy
   mode deliberately never reads them. The fork passes `--model` only when the
   user names a model (a built-in default included, so an env override cannot
-  replace it) or when a routing row names a non-default model (in-depth →
-  `gpt-6-sol`).
+  replace it) or when a routing row names a non-default model (routing.md names
+  which).
 - One home per fact: the envelope statuses/exit codes, the gate's blocking
   conditions, the reader rule, the orphan-kill and the PII redaction patterns
   live in api-reference.md;
