@@ -32,8 +32,8 @@ request.json carries NO `"model"` field at all** — the model goes in the URL,
 which the runner builds from the **mandatory 4th argument**, not from the
 body (a gemini legacy call with only 3 positionals is a usage_error). Any
 build-mode run's `<base>-request.json` is the exemplar body shape for
-hand-driving legacy mode — with the old hand-built-body recipes retired (see
-"Building a request" below), it is the only body example left in this repo.
+hand-driving legacy mode, and the only body example in this repo (see
+"Building a request" below).
 
 ## Model and effort resolution (build mode)
 
@@ -49,7 +49,7 @@ lowercased into the body before it is sent. Per-provider tier validity is
 `reasoning_effort` table below) surfaces as the provider's own 400,
 classified `bad_request`, rather
 than as a decay-prone table baked into the runner. The exception is gemini,
-whose `xhigh`/`max` the runner refuses before sending.
+whose `max` the runner refuses before sending.
 
 **Omitting `--effort` means `DEFAULT_EFFORT`, which is `"high"`.** Every
 provider that has the parameter gets the same level, so a review's depth is a
@@ -60,10 +60,8 @@ are not offered everywhere. Pass `--effort low` for a quick check.
 
 This injection is **provider-keyed, not model-keyed** — including for a model
 reached through `SECOND_OPINION_<PROVIDER>_MODEL`. It is a *policy* ("ask every
-backend for the same level"), not the *protection* it used to be ("force `low`
-so a model that secretly reasons at max cannot run away"). A protection needed
-to know the model's own default and so had to skip unknown ids; a policy does
-not. If an overridden model has no `reasoning_effort`, the provider may say so
+backend for the same level"), so it needs no knowledge of the model's own
+default and applies to unknown ids too. If an overridden model has no `reasoning_effort`, the provider may say so
 with a 400 (`bad_request`), or it may accept the field and ignore it:
 `kimi-k2.7-code` returned 200 at every level, `medium` included, although
 Moonshot documents the parameter as K3-only (verified 2026-09-25).
@@ -74,12 +72,12 @@ in the foreground unless it passes `--long` — because it genuinely is a
 long-path request. The sanctioned flow always passes `--long`; a direct caller
 who wants a foreground run passes `--effort low`.
 
-Gemini has no `reasoning_effort`, and nothing is injected for it. Since
-0.6.0 an explicit `--effort` goes into
-`generationConfig.thinkingConfig.thinkingLevel` instead, and only `low`,
-`medium` and `high` pass: `--effort xhigh` or `max` on gemini is a
-usage_error. The gate reads `thinkingLevel: high` like `reasoning_effort:
-high`. Why no default: see "Gemini backend" below.
+Gemini has no `reasoning_effort`, and nothing is injected for it. An
+explicit `--effort` goes into
+`generationConfig.thinkingConfig.thinkingLevel` instead: `low`, `medium`,
+`high` and `xhigh` pass, and `--effort max` on gemini is a usage_error. The
+gate reads `thinkingLevel: high` or `xhigh` like `reasoning_effort: high`.
+Why no default: see "Gemini backend" below.
 
 ## Env vars
 
@@ -110,9 +108,9 @@ cleanup" below).
 once streaming is on, but it also governs the silent wait before the first byte,
 and that wait can be enormous (measured below). A small value converts a
 slow-but-working request into a hard failure. `DEADLINE` is the correct bound.
-Learned the hard way: `MAX_TIME=300` on a 52 KB `gpt-5.6-sol` review produced
-four identical 300 s timeouts and ~20 wasted minutes. The runner now classifies
-that case as `timeout_budget` and refuses to retry it.
+`MAX_TIME=300` on a 52 KB `gpt-5.6-sol` review timed out at 300 s on every
+attempt; the runner classifies that case as `timeout_budget` and does not
+retry it.
 
 Retries: `ATTEMPT*15`-second backoff (429 honors a capped `Retry-After`).
 
@@ -173,8 +171,7 @@ early. Guidance on acting on one lives in the root README.
 
 **A run the provider itself cut short is reported the same way.** The runner
 sends no `max_tokens`, so a backend's server-side output cap can end a review
-mid-sentence while the HTTP call succeeds — which used to land as a short but
-truthful-looking `completed`. The provider says so in its finish reason, and
+mid-sentence while the HTTP call succeeds. The provider says so in its finish reason, and
 the runner reads it: `choices[0].finish_reason` on the OpenAI-compatible
 backends, `candidates[0].finishReason` on gemini, at the choice/candidate level
 in streaming too rather than inside the delta. Whatever it reports is recorded
@@ -188,8 +185,7 @@ Verified 2026-08-20. Wire shape: z.AI `glm-5.3` (`"length"`) and
 `gemini-3.1-pro-preview` (`"MAX_TOKENS"`), both delivered in the same SSE event
 as the usage totals. End to end through the runner: `kimi-k3` capped at 300
 tokens returned `partial`, exit 3, `finish_reason: "length"`, with 1320
-characters of real review on disk cut mid-sentence — the same run would have
-reported `completed` before 0.2.3. The cap reason is unprobed on the
+characters of real review on disk cut mid-sentence. The cap reason is unprobed on the
 other four backends; a reason a provider never sends is reported as absent,
 never as a clean stop.
 
@@ -349,8 +345,7 @@ model reached its output-token cap: reasoning runs first, so a small enough cap
 is spent entirely on thinking and no review is ever produced. Deterministic for
 the same reason `timeout_budget` is — the retry sends the identical request and
 burns the identical budget. Measured 2026-08-20: `glm-5.3` capped at 1500 tokens
-returned zero content at caps of both 1500 and 4000 tokens, four consecutive
-attempts each before this class existed. Lower the reasoning effort, shorten the
+returned zero content at caps of both 1500 and 4000 tokens. Lower the reasoning effort, shorten the
 prompt, or route elsewhere. `internal` = an unexpected exception in
 the runner itself; the envelope still arrives so the caller never sees a bare
 traceback.
@@ -420,14 +415,14 @@ editing the skill, set `SECOND_OPINION_<PROVIDER>_MODEL` (see
 | Provider | Model | Role |
 |---|---|---|
 | Kimi | `kimi-k3.1-pro` | flagship (**default**; released 2026-10-23, a post-trained K3 at two thirds of its price); 1M ctx; always-on reasoning |
-| OpenAI | `gpt-6-luna` | cheap tier (**default**); 1.05M ctx (its predecessor `gpt-5.6-luna` was tier-gated on some keys — see the flaky-401 section) |
+| OpenAI | `gpt-6-luna` | cheap tier (**default**); 1.05M ctx (a key whose tier lacks the model is refused — see the flaky-401 section) |
 | OpenAI | `gpt-6.2-sol` | flagship; the in-depth pick (released 2026-11-17); 1.05M ctx |
 | DeepSeek | `deepseek-flash` | **default** (DeepSeek-V4.1-Flash, the 2026-10-17 `-1017` snapshot per DeepSeek's news; the response's `model` field says only `deepseek-flash`); 1M ctx |
 | xAI | `grok-4.3` | **default**; 1M ctx |
 | xAI | `grok-4.7` | newer, dearer, not recommended; 500k ctx |
 | z.AI | `glm-5.3` | **default**; 1M ctx |
 | z.AI | `glm-5.3-flash` | cheap tier, not recommended; 1M ctx |
-| MiniMax | `MiniMax-M3.1-Flash` | **default** since 0.6.0 (released 2026-10-19); 1M ctx; reasoning arrives in `reasoning_content`, not as `<think>` in content (2026-10-23) |
+| MiniMax | `MiniMax-M3.1-Flash` | **default** (released 2026-10-19); 1M ctx; reasoning arrives in `reasoning_content`, not as `<think>` in content (2026-10-23) |
 
 Naming traps (verified 2026-09-25 unless dated):
 
@@ -457,8 +452,7 @@ Naming traps (verified 2026-09-25 unless dated):
   `"reasoning":{"effort":...}` is a different parameter with its own enum
   (it documents `minimal` and `max`, which this runner never sends) — probing
   that endpoint instead gives a wrong reading of what's actually available
-  here. Caught this way on 2026-09-29: an initial `/v1/responses` probe
-  wrongly suggested OpenAI had newly added `max`.
+  here.
 - DeepSeek retired `deepseek-v4-flash` on 2026-09-10. The id still answers,
   but `deepseek-flash` serves it: a request for the old id comes back with
   `model: deepseek-flash`. The
@@ -474,10 +468,8 @@ Naming traps (verified 2026-09-25 unless dated):
   `grok-4.7`.
 - For z.AI and MiniMax, `GET /models` on the endpoint host lists the
   candidates for *your* key — but **a listing is not access**, so before
-  promoting a newer id, run one live completion on it. `glm-5.3` was listed on
-  2026-08-16 while every completion on a standard API key failed with error
-  1220, "You do not have permission to access glm-5.3" (launch gating to the
-  GLM Coding Plan); the gate had lifted by 2026-08-20.
+  promoting a newer id, run one live completion on it (`glm-5.4` above is
+  the current case).
 
 ### z.AI and MiniMax quirks (verified 2026-07-23, live smoke tests)
 
@@ -494,8 +486,7 @@ Naming traps (verified 2026-09-25 unless dated):
   emptiness comes from the token cap rather than a cut — thinking ran to the
   cap and the review never started — it is `output_cap` instead, and not
   retried.
-- **Both accept `reasoning_effort`** (verified 2026-08-23; it was carried as
-  unverified from 2026-07-23 until then). `glm-5.3` takes **`low`, `high`,
+- **Both accept `reasoning_effort`** (verified 2026-08-23). `glm-5.3` takes **`low`, `high`,
   `max` and nothing else** — `medium` and `xhigh` each come back as a
   synchronous 400, error code 1210, *"This model always engages in thinking and
   cannot be disabled; please use low, high, or max"*, which names the valid set
@@ -655,7 +646,7 @@ free-tier key). Google also lists `gemini-4-carbon` and `gemini-4-argon`
 2026-11-30; carbon untested here) and the older `gemini-3.8-flash`, whose price
 doubles to hydrogen's on 2027-01-01. On argon and 3.8-flash
 `thinkingLevel: xhigh` is a 400 (2026-10-23; carbon not probed), which the
-runner no longer catches itself: an override to one of them takes `--effort`
+runner does not check: an override to one of them takes `--effort`
 up to `high` only, and `xhigh` comes back as the provider's `bad_request`.
 
 Without `--effort` the runner sends Gemini no thinking control, so each

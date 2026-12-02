@@ -49,17 +49,17 @@ runner on 2026-12-01. "(default)" marks each provider's default.
 
 | Backend | Model | Best for | $/M in / out | Notes |
 |---------|-------|----------|--------------|-------|
-| Kimi | `kimi-k3.1-pro` (default) | Second in-depth opinion (third for specs and docs) | $2.00 / $10.00 | 1M ctx; always-on thinking; released 2026-10-23 |
-| OpenAI | `gpt-6-luna` (default) | Quick and general-purpose checks; first pick for a fast review | $0.10 / $0.50 up to 272k | 1.05M ctx; above 272k input tokens, 2x input and 1.5x output; its predecessor was tier-gated on some keys — if yours is refused, set `SECOND_OPINION_OPENAI_MODEL=gpt-6.2-sol` |
-| OpenAI | `gpt-6.2-sol` | In-depth review, first pick | $2.00 / $10.00 up to 272k | 1.05M ctx; above 272k, 2x input and 1.5x output; released 2026-11-17 |
+| Kimi | `kimi-k3.1-pro` (default) | Second in-depth opinion (third for specs and docs) | $2.00 / $10.00 | 1M ctx; always-on thinking |
+| OpenAI | `gpt-6-luna` (default) | Quick and general-purpose checks; first pick for a fast review | $0.10 / $0.50 up to 272k | 1.05M ctx; above 272k input tokens, 2x input and 1.5x output; if your key is refused, set `SECOND_OPINION_OPENAI_MODEL=gpt-6.2-sol` |
+| OpenAI | `gpt-6.2-sol` | In-depth review, first pick | $2.00 / $10.00 up to 272k | 1.05M ctx; above 272k, 2x input and 1.5x output |
 | DeepSeek | `deepseek-flash` (default) | Cheap independent opinion | $0.15 / $0.60 off-peak, $0.30 / $1.20 peak | 1M ctx; peak is 01–04 and 06–10 UTC on weekdays |
 | xAI | `grok-4.3` (default) | Cheap, fast opinion — check its findings | $1.25 / $2.50 up to 200k, $2.50 / $5.00 above | 1M ctx; reported bugs that were not there (Measured reviews) |
 | xAI | `grok-4.7` | Not recommended: slow and expensive | $2.00 / $6.00 up to 200k, $4.00 / $12.00 above | 500k ctx |
 | z.AI | `glm-5.3` (default) | Second in-depth opinion for specs and docs (the maintainer's pick), third otherwise | $1.40 / $4.40 | 1M ctx |
 | z.AI | `glm-5.3-flash` | Not recommended for reviews | $0.15 / $0.50 | 1M ctx; judged a planted bug's code correct (Measured reviews) |
-| MiniMax | `MiniMax-M3.1-Flash` (default) | Cheap, fast independent opinion | $0.15 / $0.60 | 1M ctx; released 2026-10-19; one price at every length |
-| Gemini | `gemini-4-hydrogen` (default) | Fast review, second pick | $1.50 / $7.50 | 1M ctx; GA 2026-11-12; free tier per Google's pricing page |
-| Gemini | `gemini-4-neon` | In-depth Gemini review | $3.00 / $15.00 | 1M ctx; GA 2026-11-18; paid keys only |
+| MiniMax | `MiniMax-M3.1-Flash` (default) | Cheap, fast independent opinion | $0.15 / $0.60 | 1M ctx; one price at every length |
+| Gemini | `gemini-4-hydrogen` (default) | Fast review, second pick | $1.50 / $7.50 | 1M ctx; free tier per Google's pricing page |
+| Gemini | `gemini-4-neon` | In-depth Gemini review | $3.00 / $15.00 | 1M ctx; paid keys only |
 
 Kimi has the highest per-token price of the defaults. For a quick or cheap
 check, use OpenAI's, DeepSeek's, MiniMax's or xAI's default.
@@ -96,17 +96,3 @@ Reasoning-token counts vary two- to threefold between runs, so read costs as
 orders of magnitude. Wrong claims count as much as catches: `grok-4.3`
 asserted a nonexistent bug in each of its runs, and `glm-5.3-flash` twice
 judged a planted bug's code correct. One diff is not a benchmark.
-
-## Changing default models
-
-To use a newer model before the skill offers it, set an environment
-variable:
-
-    export SECOND_OPINION_KIMI_MODEL=<model id>   # likewise _GEMINI_, _OPENAI_,
-                                                   # _DEEPSEEK_, _XAI_, _ZAI_, _MINIMAX_
-
-The runner reads it at launch. It does not apply when you name a model in
-the request, or to in-depth reviews, which always use `gpt-6.2-sol`. The
-model should accept `reasoning_effort`. If it does not, the provider may
-reject the request (`bad_request`) or ignore the setting. Details:
-[api-reference.md](api-reference.md#model-and-effort-resolution-build-mode).

@@ -42,7 +42,7 @@ these parts, in this order, and nothing else:
    same names but have no `mkdir` (no Bash): each treats a bare `prompt.txt`
    in a candidate as taken and moves on — so your `mkdir` staking a
    candidate, followed eventually by writing `prompt.txt` in step 2, is what
-   keeps forks out of it, the same as it always was. That exclusion only
+   keeps forks out of it. That exclusion only
    starts once `prompt.txt` is actually on disk: a fork whose probe lands in
    the narrow window after your `mkdir` but before your `prompt.txt` write
    won't see it yet and could write its own provider-qualified files into

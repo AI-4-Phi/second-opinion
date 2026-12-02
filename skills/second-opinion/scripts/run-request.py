@@ -695,12 +695,9 @@ def resolve_effort(provider, flag_value):
     gemini-3.8-flash and gemini-4-argon xhigh is a 400, 2026-10-23), so max
     is refused here for gemini rather than sent to fail. Why gemini gets no default: GEMINI_THINKING_LEVELS.
 
-    Provider-keyed, deliberately — the model is not even a parameter here. The
-    earlier rule was model-keyed because the injection was a *protection*
-    (force "low" so a model that secretly reasons at max cannot run away), and
-    protecting a model whose default you do not know is meaningless.
-    DEFAULT_EFFORT is a *policy* instead: ask every backend for the same level.
-    A policy has no such knowledge prerequisite, so it covers a model reached
+    Provider-keyed, deliberately — the model is not even a parameter here.
+    DEFAULT_EFFORT is a *policy*: ask every backend for the same level. It
+    needs no knowledge of a model's own default, so it covers a model reached
     through SECOND_OPINION_<PROVIDER>_MODEL too. If that model has no
     reasoning_effort, the provider may answer 400 (bad_request) or may accept
     the field and ignore it: kimi-k2.7-code returned 200 at every level

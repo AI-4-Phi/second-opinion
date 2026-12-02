@@ -25,13 +25,13 @@ The files you ask to have reviewed are sent to the provider you choose, under
 that provider's API terms. Don't send anything you would not paste into that
 provider's own app.
 
-Before anything is sent, the runner replaces email addresses, phone,
-social security and card numbers, and the credentials it recognizes (API
-keys, tokens, private keys, passwords in URLs and assignments) with
-placeholders such as `[REDACTED-EMAIL-1]`. Claude is also told to replace
-names, postal addresses and any other credentials. Treat that second step
-as a strong default, not a guarantee. Nothing looks for confidential
-business content: that is yours to keep out.
+Before anything is sent, the runner replaces the email addresses, phone,
+social security and card numbers and the credentials (API keys, tokens,
+private keys, passwords) it recognizes with placeholders such as
+`[REDACTED-EMAIL-1]`. Claude is also told to replace names, postal
+addresses and other credentials. Treat that second step as a strong
+default, not a guarantee. Nothing looks for confidential business content:
+keep it out yourself.
 Details: [PII redaction](skills/second-opinion/api-reference.md#pii-redaction).
 
 ## Install
@@ -94,7 +94,10 @@ an environment variable:
                                                      # _DEEPSEEK_, _XAI_, _ZAI_, _MINIMAX_
 
 It replaces that provider's default. It does not apply when you name a model
-in the request, or to in-depth reviews, which always use `gpt-6.2-sol`.
+in the request, or to in-depth reviews, which always use `gpt-6.2-sol`. The
+model should accept `reasoning_effort`; if it does not, the provider may
+reject the request (`bad_request`) or ignore the setting. Details:
+[api-reference.md](skills/second-opinion/api-reference.md#model-and-effort-resolution-build-mode).
 
 ## Troubleshooting
 
