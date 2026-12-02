@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.0 — 2026-12
+
+- **The runner replaces credentials too.** A new `secret` type
+  (`[REDACTED-SECRET-1]`) covers private-key blocks, passwords inside URLs,
+  tokens with a vendor prefix (AWS, GitHub, GitLab, Slack, `sk-`, Stripe,
+  Google, npm, PyPI, Hugging Face), JWTs, Slack webhook URLs, Authorization
+  values, and values assigned to a name ending in `password`, `secret`,
+  `token` or one of a few key labels (`api_key`, `access_key`, …). Until now
+  a key
+  in a reviewed file went to the provider unchanged. Patterns and
+  exemptions: api-reference.md, "PII redaction".
+- **Both skills tell Claude to replace credentials**, as they already did
+  for names and addresses. A secret with no prefix and no telling name is
+  beyond the runner's patterns.
+- **Fixed:** in `scheme://user:password@host`, the email pattern took the
+  end of the password and the host for an address and left the start of the
+  password in place. The password is now replaced whole and the host
+  stays, also when the password is a stand-in such as `password` or holds an
+  unencoded `@`; only a template (`${VAR}`) is left as it is.
+- Numbering many distinct values in one body no longer slows down with
+  their count.
+
 ## 0.7.0 — 2026-12
 
 - **In-depth reviews go to `gpt-6.2-sol`** (released 2026-11-17, the same

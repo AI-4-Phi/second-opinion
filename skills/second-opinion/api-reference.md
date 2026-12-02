@@ -293,7 +293,8 @@ directly:
 ### PII redaction
 
 The runner scans every outgoing request body, in both modes, and replaces
-each identifier it recognizes with a typed, numbered placeholder before
+each personal identifier and credential it recognizes with a typed, numbered
+placeholder before
 anything is sent: `[REDACTED-EMAIL-1]`, `[REDACTED-EMAIL-2]`, …, the same
 value always getting the same number within a run. No flag turns this off.
 The scan walks the whole request object, keys and values, and the runner
@@ -316,17 +317,22 @@ in the body, so a second-round prompt that quotes round one's
 | `email` | `[REDACTED-EMAIL-n]` | `local@domain.tld` | the reserved domains `example.com/.org/.net`, `.example`, `.test`, `.invalid`, `.localhost`; local parts `git`, `noreply`, `no-reply`; image names such as `icon@2x.png` (png, jpg, jpeg, gif, webp, svg, avif) |
 | `card` | `[REDACTED-CARD-n]` | 16 digits (4-4-4-4 with one separator, space or hyphen, used throughout; or unbroken) or Amex 15 (4-6-5 or unbroken), with a Visa, Mastercard (51–55, 2221–2720), Amex or Discover (6011, 644–649, 65) prefix and a valid Luhn check | timestamps (they start with 17, no card prefix), digits after `.` or `/` (decimals, DOIs); 13- and 19-digit cards and other groupings are not recognized |
 | `ssn` | `[REDACTED-SSN-n]` | `ddd-dd-dddd` | areas 000, 666 and 900–999; group 00; serial 0000 |
+| `secret` | `[REDACTED-SECRET-n]` | a `-----BEGIN … PRIVATE KEY-----` block, to an END marker within 20,000 characters or, with none, through the base64 lines that follow; the password in `scheme://user:password@host` (user and host stay), `password` and `%s` included, up to the last `@` before the host; a quoted value of 6 or more characters, with no whitespace, quote or backslash, assigned (`=` or `:`) to a name ending in `password`, `passwd`, `pwd`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `secret_key` or `auth_key`, any case; the same unquoted after an upper-case name (`DB_PASSWORD=…`, as in an environment file, also inside `"DB_PASSWORD=…"`); an unquoted value of 6 or more characters after a name ending in `password`, `passwd`, `pwd`, `api_key`, `client_secret`, `secret_key`, `access_key`, `private_key`, `auth_token` or `access_token` (`db_password: …`, `X-API-Key: …`, `?api_key=…&`); the value after `Authorization: Basic`, `Bearer` or `Token`, or after `Bearer` alone, any case (20 or more characters); tokens with a vendor prefix: AWS access key ids (`AKIA`, `ASIA`), GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab (`glpat-`), Slack (`xoxa-`, `xoxb-`, `xoxe-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-`, `xapp-`), `sk-` keys of 20 or more characters with a digit, Stripe (`sk_live_`, `sk_test_`, `rk_…`), Google (`AIza`), npm (`npm_`), PyPI (`pypi-`), Hugging Face (`hf_`); JWTs (three dot-separated parts, the first starting `eyJ`); Slack webhook URLs. A label stays, only its value is replaced | an assigned or Authorization value with no digit or no letter (`"changeme"`, `"placeholder"`), unless it is a quoted or environment-file value of 16 or more characters (a passphrase); a value that is a template or placeholder (`${VAR}`, `{{ … }}`, `<YOUR_KEY>`, `<\|eot_id\|>`, `[SECRET-1]`, `****`); an unquoted value that is a call, holds `$`, brackets, `:` or `=`, or is a lower-case variable named like a secret (`get_token(user1)`, `api_key=s2_api_key`, `settings2.password`); names that only contain a keyword (`tokenizer`, `max_tokens`, `token_type`); public keys and certificates. Not recognized: a quoted value with a space; a URL password with a space or quote; an unquoted value after a bare lower-case `token`, `secret` or `key`; a short labelled value with no digit (`password = "hunter"`); a secret with no prefix and no telling name, such as a bare hex or base64 string, which looks the same as a hash or an id. Replaced although not secrets: test and documentation credentials (`API_KEY=your-api-key-here`), paging tokens (`next_token = "b2f3k9x7"`), a filename or cipher name after such a name (`token = "chapter2.md"`, `secret_key: aes256gcm`) |
 | `phone` | `[REDACTED-PHONE-n]` | `(ddd) ddd-dddd`; `ddd-ddd-dddd` with one separator (`-`, `.` or space) used twice; either led by `+1` or `1`; `+1` and exactly ten digits (`+13155550142`); `+` country code, an optional `(0)`-style group, then groups split by one separator (space or hyphen) used throughout, 10–15 digits in all. A trailing `x89` extension stays | unseparated digit runs (Unix timestamps), mixed separators (page ranges, `+1 2026-10-23`), dotted groups after `+` (`+1 192.168.0.1`), numbers after `.` or `/`, national forms other than North American (`020 7946 0958`), unseparated E.164 outside North America, `(315) 5550142`. A version string shaped `ddd.ddd.dddd`, and a `+`-prefixed run of digit groups, are redacted |
 
 The patterns are narrow on purpose: a review target is full of numbers. On
 33,103 text files across the maintainer's local repositories (2026-10-23),
 the hits were real email addresses and phone numbers, plus a dozen
-Luhn-valid digit strings in cryptographic test vectors. So the guarantee is
-this pattern set, not "no personal information ever". Names, postal
-addresses and record contents are beyond a regex; both skills' prompt rules
-tell the composing session to replace those with placeholders, and say what
-to keep (authors of cited published work, public figures in their public
-role).
+Luhn-valid digit strings in cryptographic test vectors. The `secret`
+patterns, on 47,769 text files there (2026-12-02), hit credential-shaped
+values only: test and documentation tokens and passwords, and the private
+keys in OpenSSL's test vectors. A regex cannot tell a test credential from a
+live one, so both are replaced. So the guarantee is this pattern set, not
+"no personal information or secret ever". Names, postal addresses, record
+contents and unlabelled secrets are beyond a regex; both skills' prompt
+rules tell the composing session to replace those with placeholders, and
+say what to keep (authors of cited published work, public figures in their
+public role).
 
 ### Error classes
 

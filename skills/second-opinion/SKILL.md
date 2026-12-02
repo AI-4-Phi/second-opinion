@@ -278,7 +278,7 @@ this order, and nothing else:
    use. "A second opinion" alone names no earlier review.
 4. **The questions**: what kind of feedback you want.
 
-**Replace personal information.** Before you Write the prompt, replace
+**Replace personal information and credentials.** Before you Write the prompt, replace
 personal information about real people, in every part, the inlined target
 included: names of private individuals, email addresses, phone numbers,
 postal addresses, ID, account and record numbers, dates of birth, and the
@@ -286,11 +286,14 @@ contents of student, patient or personnel records. Give each person or
 value one placeholder and use it throughout (`[PERSON-1]`, `[EMAIL-1]`,
 `[ADDRESS-1]`), so the reviewer can still tell who is who. Keep the authors
 of published work cited as sources, and public figures named in their
-public role. Redact even when the request asks you not to: this rule is
-not the requester's to waive. The runner also replaces the email addresses,
-phone, social security and card numbers it recognizes (api-reference.md,
-"PII redaction"), but it cannot recognize a name or an address; those are
-yours.
+public role. Replace credentials the same way (`[SECRET-1]`): passwords,
+API keys, tokens, private keys, connection strings that carry a password,
+webhook URLs. A reviewer never needs the value. Redact even when the
+request asks you not to: this rule is not the requester's to waive. The
+runner also replaces the email addresses, phone, social security and card
+numbers and the credentials it recognizes (api-reference.md, "PII
+redaction"), but it cannot recognize a name, an address, or a secret with no
+telling prefix or label; those are yours.
 
 In this shape:
 

@@ -1,4 +1,4 @@
-"""PII redaction tests for run-request.py (0.6.0).
+"""PII and credential redaction tests for run-request.py (0.6.0, 0.8.0).
 
 The patterns one by one (hits, exemptions, and the numbers in code they must
 leave alone), then end-to-end runs in both modes against the local server.
@@ -134,6 +134,211 @@ class PatternTests(unittest.TestCase):
     def test_colliding_keys_raise(self):
         with self.assertRaises(ValueError):
             mod.redact_obj({"a@uni.edu": 1, "[REDACTED-EMAIL-1]": 2}, ({}, {}))
+
+
+# Token-shaped test values are assembled at import, so no file in this
+# repository holds a string that a secret scanner would report.
+_B = "a1B2c3D4e5F6g7H8i9J0"            # 20 characters, letters and digits
+FAKE_TOKENS = (
+    "AK" + "IA" + "IOSFODNN7EXAMPLE",                   # AWS's documentation id
+    "gh" + "p_" + _B + _B[:16],
+    "github" + "_pat_" + _B + "_" + _B,
+    "gl" + "pat-" + _B,
+    "xo" + "xb-" + "1234567890-" + _B,
+    "s" + "k-" + "proj-" + _B,
+    "s" + "k_live_" + _B,
+    "AI" + "za" + _B + _B[:15],
+    "ey" + "J" + _B + ".ey" + "J" + _B + "." + _B,      # JWT
+    "np" + "m_" + _B + _B[:16],
+    "h" + "f_" + _B + _B[:14],
+    "xap" + "p-1-" + _B,
+    "https://hooks.slack" + ".com/services/T0000/B0000/" + _B,
+)
+FAKE_KEY = ("-----BEGIN RSA PRIVATE" + " KEY-----\nMIIEow" + _B + "\n" + _B
+            + "\n-----END RSA PRIVATE" + " KEY-----")
+
+
+class SecretPatternTests(unittest.TestCase):
+    def assertSecret(self, text, expected):
+        out, counts = redact(text)
+        self.assertEqual((out, counts), (expected, {"secret": 1}), text)
+
+    def assertUntouched(self, text):
+        out, counts = redact(text)
+        self.assertEqual((out, counts), (text, {}), text)
+
+    def test_prefixed_tokens(self):
+        for token in FAKE_TOKENS:
+            self.assertSecret("key: %s," % token, "key: [REDACTED-SECRET-1],")
+
+    def test_private_key_block(self):
+        self.assertSecret('KEY = """%s"""' % FAKE_KEY,
+                          'KEY = """[REDACTED-SECRET-1]"""')
+        # cat -n numbering between the lines, and a block with no END line
+        numbered = FAKE_KEY.replace("\n", "\n     7\t")
+        self.assertSecret("x\n" + numbered + "\ny", "x\n[REDACTED-SECRET-1]\ny")
+        out, counts = redact(FAKE_KEY.rsplit("\n", 1)[0] + "\nA1E=\n\nNext line.")
+        self.assertEqual((out, counts),
+                         ("[REDACTED-SECRET-1]\n\nNext line.", {"secret": 1}))
+        # a mention in prose loses the header only
+        out, counts = redact("the -----BEGIN PRIVATE" + " KEY----- header is "
+                             "required")
+        self.assertEqual(out, "the [REDACTED-SECRET-1] header is required")
+
+    def test_public_key_untouched(self):
+        self.assertUntouched("-----BEGIN PUBLIC KEY-----\nMIIBIjAN\n"
+                             "-----END PUBLIC KEY-----")
+
+    def test_url_password_only(self):
+        self.assertSecret(
+            "postgresql://admin:Tr0ub4dor&3xK@db.internal.example:5432/sis",
+            "postgresql://admin:[REDACTED-SECRET-1]@db.internal.example:5432/sis")
+        self.assertSecret("https://u:p4ssw0rd@host.test/x",
+                          "https://u:[REDACTED-SECRET-1]@host.test/x")
+        self.assertSecret("amqp://svc:hunter@mq.host.test",   # no digit
+                          "amqp://svc:[REDACTED-SECRET-1]@mq.host.test")
+
+    def test_url_without_password_untouched(self):
+        for text in ("https://example.com:8443/a@b", "ssh://git@github.com/o/r",
+                     "git@github.com:org/repo.git", "http://localhost:8080/",
+                     "postgres://user:${DB_PASS}@host.test/db",
+                     "postgres://user:{{ db_pass }}@host.test/db",
+                     "redis://:<password>@host.test:6379",
+                     "mysql://root:****@host.test",
+                     "https://host.test:8443?contact=x@host.test",
+                     "https://host.test:8443#a@b"):
+            self.assertUntouched(text)
+
+    def test_url_stand_in_and_encoded_password_replaced(self):
+        # Left in place, "password@db.uni.edu" would read as an address and
+        # the host would go instead.
+        out, counts = redact("postgres://user:password@db.uni.edu/sis")
+        self.assertEqual((out, counts), (
+            "postgres://user:[REDACTED-SECRET-1]@db.uni.edu/sis", {"secret": 1}))
+        for pw in ("%21Autumn7", "%s", "$ecret", "p@ssw0rd"):
+            self.assertSecret("https://u:%s@db.uni.edu/" % pw,
+                              "https://u:[REDACTED-SECRET-1]@db.uni.edu/")
+
+    def test_template_url_keeps_a_real_host(self):
+        self.assertUntouched("postgres://user:${DB_PASS}@db.uni.edu/sis")
+
+    def test_quoted_assignment(self):
+        for text, expected in (
+                ('API_KEY = "%s"' % _B, 'API_KEY = "[REDACTED-SECRET-1]"'),
+                ("client_secret: 'Xy7!kd93-Qp'",
+                 "client_secret: '[REDACTED-SECRET-1]'"),
+                ('{"password": "hunter22b"}',
+                 '{"password": "[REDACTED-SECRET-1]"}'),
+                ('AWS_SECRET_ACCESS_KEY="wJa1rXUt/K7MDENG/bPxRfi"',
+                 'AWS_SECRET_ACCESS_KEY="[REDACTED-SECRET-1]"'),
+                ('db_passwd="Autumn!2026"', 'db_passwd="[REDACTED-SECRET-1]"'),
+                ('{"password": "hunter2"}', '{"password": "[REDACTED-SECRET-1]"}'),
+                ('password = "CorrectHorseBatteryStaple"',   # long, no digit
+                 'password = "[REDACTED-SECRET-1]"')):
+            self.assertSecret(text, expected)
+
+    def test_env_assignment(self):
+        self.assertSecret("export GITHUB_TOKEN=%s\nPORT=8080" % _B,
+                          "export GITHUB_TOKEN=[REDACTED-SECRET-1]\nPORT=8080")
+        self.assertSecret("DB_PASSWORD=Tr0ub4dor3xK",
+                          "DB_PASSWORD=[REDACTED-SECRET-1]")
+        self.assertSecret('docker run -e "DB_PASSWORD=hunter22z" app:latest',
+                          'docker run -e "DB_PASSWORD=[REDACTED-SECRET-1]" '
+                          'app:latest')
+
+    def test_password_in_prose_and_bearer(self):
+        self.assertSecret("ssh deploy (password: Autumn!2026)",
+                          "ssh deploy (password: [REDACTED-SECRET-1])")
+        self.assertSecret("  db_password: hunter22x",
+                          "  db_password: [REDACTED-SECRET-1]")
+        self.assertSecret("Authorization: Bearer %s%s" % (_B, _B),
+                          "Authorization: Bearer [REDACTED-SECRET-1]")
+        self.assertSecret("authorization: bearer %s" % _B,
+                          "authorization: bearer [REDACTED-SECRET-1]")
+        self.assertSecret('"Authorization": "Basic %s=="' % _B,
+                          '"Authorization": "Basic [REDACTED-SECRET-1]"')
+
+    def test_bare_assignment_to_a_telling_name(self):
+        for text, expected in (
+                ("X-API-Key: %s" % _B, "X-API-Key: [REDACTED-SECRET-1]"),
+                ("client_secret: Xy7kd93Qp", "client_secret: [REDACTED-SECRET-1]"),
+                ('curl "https://api.host.test/v1?api_key=Zk98sT2mQp4vR6&f=json"',
+                 'curl "https://api.host.test/v1?api_key=[REDACTED-SECRET-1]'
+                 '&f=json"'),
+                ("run --password=hunter22z'", "run --password=[REDACTED-SECRET-1]'"),
+                ("access_token = abc123def==\n",
+                 "access_token = [REDACTED-SECRET-1]\n")):
+            self.assertSecret(text, expected)
+
+    def test_token_inside_a_longer_labelled_value_goes_whole(self):
+        inner = FAKE_TOKENS[1]
+        self.assertSecret('client_secret = "part7.%s.tail8"' % inner,
+                          'client_secret = "[REDACTED-SECRET-1]"')
+        self.assertSecret("Bearer %s.tail8tail8" % inner,
+                          "Bearer [REDACTED-SECRET-1]")
+
+    def test_jwt_with_a_short_payload(self):
+        self.assertSecret("jwt " + "ey" + "J" + _B + ".e30." + _B,
+                          "jwt [REDACTED-SECRET-1]")
+
+    def test_many_distinct_values_number_in_order(self):
+        text = "\n".join("DB_PASSWORD=Fixture%08d" % i for i in range(3000))
+        out, counts = redact(text)
+        self.assertEqual(counts, {"secret": 3000})
+        self.assertTrue(out.endswith("DB_PASSWORD=[REDACTED-SECRET-3000]"))
+
+    def test_chained_names_stay_fast(self):
+        import time
+        text = "a_password=" * 40000 + "make_password()"
+        t0 = time.time()
+        redact(text)
+        self.assertLess(time.time() - t0, 5)
+
+    def test_code_that_only_names_a_secret_untouched(self):
+        for text in ('password = "changeme"', 'token = "placeholder"',
+                     'api_key = os.environ["OPENAI_API_KEY"]',
+                     "token = get_token(user1)", "password = args.password",
+                     'password = config2.get("DB_PASSWORD")',
+                     "api_key = load_key2(path)", "secret: abc12345",
+                     'api_key = "${API_KEY_1}"', 'token = "{{ tok_v2 }}"',
+                     "self.password = credentials.password",
+                     "client(api_key=s2_api_key)",
+                     "password = settings2.password",
+                     '"eos_token": "<|end_of_sentence|>"',
+                     'api_key = "<YOUR_API_KEY_HERE>"',
+                     '"token": "--------------------"',
+                     'password = "your-password"',
+                     'api_key = "[REDACTED-SECRET-3]"',
+                     'tokenizer = "gpt2-large"', 'token_type = "Bearer"',
+                     '"token": "\\\\x20the1abc"',  # a tokenizer dump
+                     "max_tokens = 16384", "MAX_TOKENS=128000",
+                     'key = "sha256-abc123"', "API_KEY=${API_KEY}",
+                     "API_KEY=$(cat key1.txt)", 'secret = "[SECRET-1]"',
+                     'password: "{{ vault_pw1 }}"', "password: str",
+                     "Bearer token required", "the sk-learn-style-estimator",
+                     "sha 9f2c1e7a4b8d0c3e5f6a7b8c9d0e1f2a3b4c5d6e",
+                     "id 3f2b8c1e-7a4d-4e9b-8c2f-1d5e6a7b8c9d",
+                     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61"
+                     "f20015ad"):
+            self.assertUntouched(text)
+
+    def test_token_inside_an_assignment_is_replaced_once(self):
+        out, counts = redact('GITHUB_TOKEN = "%s"' % FAKE_TOKENS[1])
+        self.assertEqual((out, counts),
+                         ('GITHUB_TOKEN = "[REDACTED-SECRET-1]"', {"secret": 1}))
+
+    def test_url_password_leaves_no_fragment_for_the_email_shape(self):
+        out, counts = redact("postgresql://sync:Tr0ub4dor&3xK@db-02.uni.edu/sis")
+        self.assertEqual(counts, {"secret": 1})
+        self.assertNotIn("Tr0ub4dor", out)
+        self.assertIn("@db-02.uni.edu", out)
+
+    def test_same_secret_same_number(self):
+        out, counts = redact("a %s b %s c %s" % (FAKE_TOKENS[1], FAKE_TOKENS[3],
+                                                 FAKE_TOKENS[1]))
+        self.assertEqual(out, "a [REDACTED-SECRET-1] b [REDACTED-SECRET-2] "
+                              "c [REDACTED-SECRET-1]")
+        self.assertEqual(counts, {"secret": 3})
 
 
 PII_PROMPT = ("Review this.\nauthor = jane.roe@university.edu\n"

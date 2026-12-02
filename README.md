@@ -25,10 +25,13 @@ The files you ask to have reviewed are sent to the provider you choose, under
 that provider's API terms. Don't send anything you would not paste into that
 provider's own app.
 
-Before anything is sent, the runner replaces email addresses and phone,
-social security and card numbers with placeholders such as
-`[REDACTED-EMAIL-1]`. Claude is also told to replace names and postal
-addresses. Treat that second step as a strong default, not a guarantee.
+Before anything is sent, the runner replaces email addresses, phone,
+social security and card numbers, and the credentials it recognizes (API
+keys, tokens, private keys, passwords in URLs and assignments) with
+placeholders such as `[REDACTED-EMAIL-1]`. Claude is also told to replace
+names, postal addresses and any other credentials. Treat that second step
+as a strong default, not a guarantee. Nothing looks for confidential
+business content: that is yours to keep out.
 Details: [PII redaction](skills/second-opinion/api-reference.md#pii-redaction).
 
 ## Install

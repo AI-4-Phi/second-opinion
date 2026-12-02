@@ -303,9 +303,10 @@ GEMINI_THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 # number needs consistent separators (a bare 10-digit run is usually a Unix
 # timestamp), and a card number needs a card prefix and a valid Luhn check
 # (millisecond and microsecond timestamps start with "17", which no card prefix
-# does). Names, postal addresses and record contents are beyond any regex; both
-# skills' prompt rules cover those. Patterns, exemptions and the envelope field:
-# api-reference.md, "PII redaction".
+# does). Credentials are scanned too, as one type, "secret" (below). Names,
+# postal addresses, record contents and unlabelled secrets are beyond any
+# regex; both skills' prompt rules cover those. Patterns, exemptions and the
+# envelope field: api-reference.md, "PII redaction".
 REDACTIONS = None  # type -> count for the current run; reset on entry to main()
 _EMAIL = re.compile(r"(?<![\w.+%-])([\w.+%-]+)@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])")
 # Reserved for documentation and testing (RFC 2606, RFC 6761), plus
@@ -334,6 +335,78 @@ _CARD_PREFIX = re.compile(
     r"^(?:4|5[1-5]|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720|3[47]|6011|64[4-9]|65)")
 
 
+# Credentials (0.8.0), all one type, "secret". Only shapes that are secrets
+# by construction or by their label: a private-key block, a password inside a
+# URL, a value assigned to a name that ends in password/secret/token/…key, an
+# Authorization value, tokens with a vendor prefix, JWTs and Slack webhook
+# URLs. A bare high-entropy string is not matched: hashes, ids and test
+# vectors look the same. Every free-form value stops at whitespace and at the
+# characters that would start the next candidate, so no pattern rescans a long
+# run once per candidate.
+#
+# A private-key block runs to its END marker within 20,000 characters; with
+# none, through the base64 lines that follow (cat -n numbers allowed), and a
+# short last line only when it is "="-padded.
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:(?:(?!-----BEGIN ).){0,20000}?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    r"|(?:(?:\s|\\n)*(?:\d{1,6}\t)?[A-Za-z0-9+/=]{16,})*"
+    r"(?:(?:\s|\\n)*(?:\d{1,6}\t)?[A-Za-z0-9+/]{1,15}={1,2}(?![A-Za-z0-9+/=]))?)",
+    re.DOTALL)
+# scheme://user:password@host, the userinfo ending before any "/", "?" or
+# "#"; only the password is replaced. It runs to the last "@" before the
+# host, so an unencoded "p@ssw0rd" goes whole.
+_URL_CRED = re.compile(
+    r"(?<![\w+.-])([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@?#\"'<>]*:)([^\s/?#\"'<>]+)(?=@)")
+# Template variables, left alone wherever a value is expected. In a URL a
+# word stand-in ("password") is replaced all the same: left in place, the
+# email shape would take "password@host".
+# "<...>" covers <YOUR_KEY> and a tokenizer's special tokens (<|eot_id|>).
+_TEMPLATE = re.compile(r"\$\{[^}]*\}|\{\{?[^}]*\}\}?|\[[^\]]*\]|<[^>]*>|\*+")
+# An unquoted value that is a variable named like a secret, as in the keyword
+# argument api_key=s2_api_key or password = settings2.password.
+_REFERENCE = re.compile(
+    r"(?=[a-z0-9_.]*[_.])[a-z_][a-z0-9_.]*(?:password|passwd|pwd|secret|token|key)"
+    r"[a-z0-9_]*")
+_TOKEN = re.compile(
+    r"(?<![\w-])(?:"
+    r"(?:AKIA|ASIA)[0-9A-Z]{16}"                       # AWS access key id
+    r"|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}"
+    r"|(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}"        # Slack
+    r"|sk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}"      # OpenAI, Anthropic, ...
+    r"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"           # Stripe
+    r"|AIza[0-9A-Za-z_-]{35}"                          # Google API key
+    r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|hf_[A-Za-z0-9]{30,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{8,}"  # JWT
+    r")(?![\w-])"
+    r"|https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]+")
+_SECRET_NAME = (r"(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key"
+                r"|private[-_]?key|secret[-_]?key|auth[-_]?key)")
+# name = "value" / "name": "value": any case, the value quoted. No backslash
+# in the value: a tokenizer dump is full of "token": "\\x20the1" pairs.
+_ASSIGN_QUOTED = re.compile(
+    r"(?i)(\b\w*" + _SECRET_NAME + r"[\"']?\s*[:=]\s*)([\"'])([^\"'\s\\]{6,})\2")
+# NAME=value as in an environment file: an upper-case name, the value not
+# quoted (the whole pair may be: -e "DB_PASSWORD=...").
+_ASSIGN_ENV = re.compile(
+    r"(?m)((?:^|[\s\"'])[A-Z0-9_]*" + _SECRET_NAME.upper().replace("[-_]?", "_?")
+    + r"=)([^\s\"'`$<>{}()\[\],;=]{6,}={0,2})(?=[\s\"'&]|$)")
+# name: value / name = value, unquoted, any case, in prose, YAML or a header
+# (db_password: ..., X-API-Key: ...). Only names that say what the value is;
+# a bare "token", "secret" or "key" is too often something else in code.
+_ASSIGN_BARE = re.compile(
+    r"(?i)(\b\w*(?:password|passwd|pwd|api[-_]?key|client[-_]?secret"
+    r"|secret[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?token"
+    r"|access[-_]?token)\s*[:=]\s*)"
+    r"([^\s\"'`$<>{}()\[\],;:=]{6,}={0,2})(?=[\s),;&\"']|$)")
+# Authorization: Basic|Bearer|Token <value>, and "Bearer <value>" on its own.
+_AUTH = re.compile(
+    r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|token)\s+"
+    r"|\bbearer\s+)([A-Za-z0-9._~+/=-]{20,})(?![\w-])")
+_HAS_LETTER_AND_DIGIT = re.compile(r"(?=.*[A-Za-z])(?=.*\d)")
+
+
 def _luhn_ok(digits):
     total = 0
     for i, ch in enumerate(reversed(digits)):
@@ -353,8 +426,14 @@ def _placeholder(state, kind, value):
     counts[kind] = counts.get(kind, 0) + 1
     key = (kind, value)
     if key not in seen:
-        seen[key] = 1 + max((n for (k, _), n in seen.items() if k == kind),
-                            default=0)
+        # The next free number per type is kept under (None, type): a body
+        # with many distinct values must not rescan seen for each of them.
+        nxt = seen.get((None, kind))
+        if nxt is None:
+            nxt = 1 + max((n for (k, _), n in seen.items() if k == kind),
+                          default=0)
+        seen[key] = nxt
+        seen[(None, kind)] = nxt + 1
     return "[REDACTED-%s-%d]" % (kind.upper(), seen[key])
 
 
@@ -386,13 +465,65 @@ def _card_sub(state, m):
     return _placeholder(state, "card", digits)
 
 
+def _secret_sub(state, m):
+    return _placeholder(state, "secret", m.group(0))
+
+
+def _url_cred_sub(state, m):
+    """The position in the URL marks the password, so any value is replaced,
+    with or without a digit; only a template variable is left alone."""
+    value = m.group(2)
+    if _TEMPLATE.fullmatch(value):
+        return m.group(0)
+    return m.group(1) + _placeholder(state, "secret", value)
+
+
+def _labelled_secret_sub(state, m, long_ok=False):
+    """For the patterns that keep a label and replace the value after it:
+    the value is the last group. A value with no digit or no letter is left
+    alone ("changeme", "required"), and so is a template variable or a
+    placeholder ("${API_KEY_1}", "[SECRET-1]"). With long_ok, for a string
+    literal, a value of 16 or more characters needs no digit (a passphrase);
+    without it, a reference to a variable named like a secret is left alone
+    (s2_api_key, settings2.password)."""
+    value = m.group(m.lastindex)
+    if _TEMPLATE.fullmatch(value) \
+            or not long_ok and _REFERENCE.fullmatch(value) or not (
+            _HAS_LETTER_AND_DIGIT.match(value)
+            or long_ok and len(value) >= 16 and re.search("[A-Za-z]", value)):
+        return m.group(0)
+    start = m.start(m.lastindex) - m.start(0)
+    whole = m.group(0)
+    return (whole[:start] + _placeholder(state, "secret", value)
+            + whole[start + len(value):])
+
+
+def _assigned_secret_sub(state, m):
+    """The quoted and the environment-file assignment: a string literal, not
+    an expression, so a long value with no digit is replaced too. The bare
+    and Authorization shapes keep the digit rule: there a long digit-free
+    value is usually code (password = credentials.password)."""
+    return _labelled_secret_sub(state, m, long_ok=True)
+
+
 def redact_pii(text, state):
     """Return text with every recognized identifier replaced by its
     placeholder. state is (counts, seen): counts[type] gains one per
     replacement; seen numbers the distinct values. No overlap between the
-    shapes is known; cards and SSNs run before phones only as a precaution,
-    the phone shape being the loosest."""
-    for pattern, sub in ((_EMAIL, _email_sub), (_CARD, _card_sub),
+    personal-data shapes is known; cards and SSNs run before phones only as
+    a precaution, the phone shape being the loosest. Credentials run first:
+    the email shape would otherwise take the tail of a URL password and its
+    host for an address. Among them the labelled shapes run before the
+    prefixed tokens, so a token inside a longer labelled value goes with
+    the whole value instead of leaving the rest of it behind."""
+    for pattern, sub in ((_PRIVATE_KEY, _secret_sub),
+                         (_URL_CRED, _url_cred_sub),
+                         (_ASSIGN_QUOTED, _assigned_secret_sub),
+                         (_ASSIGN_ENV, _assigned_secret_sub),
+                         (_ASSIGN_BARE, _labelled_secret_sub),
+                         (_AUTH, _labelled_secret_sub),
+                         (_TOKEN, _secret_sub),
+                         (_EMAIL, _email_sub), (_CARD, _card_sub),
                          (_SSN, _ssn_sub), (_PHONE, _phone_sub)):
         text = pattern.sub(lambda m, sub=sub: sub(state, m), text)
     return text
