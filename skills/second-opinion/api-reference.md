@@ -458,9 +458,10 @@ Naming traps (verified 2026-09-25 unless dated):
   `model: deepseek-flash`. The
   older `deepseek-chat`/`deepseek-reasoner` aliases likewise resolve to the
   flash tier (verified 2026-08-22). Always name a current id.
-- `glm-5.4` (2026-11-23) is on z.AI's `/models` but a completion returns 403,
-  code 1220, "You do not have permission" (2026-12-01): z.AI's docs say the
-  API opens after a security assessment, and no API price is published.
+- `glm-5.4` is open on the API at `glm-5.3`'s token price (verified
+  2026-12-03), but it is not the default: on the bake-off at `high` it reasoned
+  half as much and missed planted bugs, and at `max` it only matched `glm-5.3`
+  at about 15% more per review.
 - `glm-5.3-prime` appears on aggregator listings but not on the z.AI endpoint:
   a completion returns 400, "Unknown Model".
 - Ignore xAI's `grok-4.20-*`, `grok-build-*` and `grok-imagine-*` entries.
@@ -468,8 +469,7 @@ Naming traps (verified 2026-09-25 unless dated):
   `grok-4.7`.
 - For z.AI and MiniMax, `GET /models` on the endpoint host lists the
   candidates for *your* key — but **a listing is not access**, so before
-  promoting a newer id, run one live completion on it (`glm-5.4` above is
-  the current case).
+  promoting a newer id, run one live completion on it.
 
 ### z.AI and MiniMax quirks (verified 2026-07-23, live smoke tests)
 
@@ -561,7 +561,7 @@ reached by `--model` or an override, probe its ladder with an invalid level
 | OpenAI `gpt-6-luna` | `none`, `low`, `medium`, `high`, `xhigh` — no `max` | 2026-09-25, the 400 names the set |
 | OpenAI `gpt-6.2-sol` | `low`, `medium`, `high`, `xhigh` — no `none`, no `max` | 2026-12-01, the 400 names the set (see the naming traps above for the endpoint this must be probed on) |
 | DeepSeek `deepseek-flash`, `deepseek-v4-pro` | `low`, `high`, `max` per `/models`; `medium` and `xhigh` also return 200 and carry `high`'s prompt overhead on `deepseek-v4-pro` | 2026-09-25 |
-| z.AI `glm-5.3`, `-flash`, `-flashx` | `low`, `high`, `max` — no `medium`, no `xhigh` | 2026-08-23 and 2026-09-25, error 1210 names the set |
+| z.AI `glm-5.4`, `glm-5.3`, `-flash`, `-flashx` | `low`, `high`, `max` — no `medium`, no `xhigh` | 2026-08-23, 2026-09-25 and 2026-12-03 (`glm-5.4`), error 1210 names the set |
 | MiniMax `MiniMax-M3.1-Flash` (default) | `low`, `medium`, `high`, `xhigh`, `max` — `none` is a 400 ("requires adaptive thinking"); MiniMax's docs give `max` as its unset default (not wire-verified, so not in `HIGH_EFFORT_BY_DEFAULT`) | 2026-10-23, the 400 names the set |
 | xAI `grok-4.3` | `none`, `low`, `medium`, `high`, `xhigh` | 2026-09-25, `GET /v1/models`; `high` ran through the runner 2026-09-26 |
 | xAI `grok-4.7` | `low`, `medium`, `high`, `xhigh` — no `none`, no `max` | 2026-09-25, `GET /v1/models` and the 400 |
