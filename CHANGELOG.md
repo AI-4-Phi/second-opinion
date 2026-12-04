@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 — 2026-12
+## 0.8.5 — 2026-12
 
 - **Claude as a reviewer: the `claude` backend.** The runner runs the
   Claude Code CLI (`claude -p`) on the user's Claude subscription, at no
