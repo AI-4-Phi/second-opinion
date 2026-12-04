@@ -1014,5 +1014,46 @@ class ClaudeCaptureUnitTests(unittest.TestCase):
         self.assertTrue(all(s <= mod.CLAUDE_POLL for s in steps))
 
 
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+class ClaudeRealCaptureTests(unittest.TestCase):
+    """Captures from the real CLI (Claude Code 2.1.337, 2026-12-04), trimmed
+    of session ids, paths and account data, fed through the same parse,
+    isolation check and mapping the attempt loop uses."""
+
+    def capture(self, name):
+        first, result = mod.parse_claude_capture(os.path.join(FIXTURES, name))
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(result)
+        return first, result
+
+    def test_real_capture_success(self):
+        first, result = self.capture("claude-success.jsonl")
+        self.assertEqual(mod.check_init(first), (True, []))
+        self.assertEqual(mod._effective_model(first), "claude-opus-5-5")
+        self.assertEqual(json.loads(first)["apiKeySource"], "none")
+        kind, text, mapped = mod.map_claude_result(result)
+        self.assertEqual(kind, "completed")
+        self.assertTrue(text)
+        self.assertIs(mapped, result)
+        self.assertEqual(result["stop_reason"], "end_turn")
+        self.assertIsInstance(result["usage"], dict)
+        self.assertIsInstance(result["total_cost_usd"], float)
+
+    def test_real_capture_404(self):
+        first, result = self.capture("claude-404.jsonl")
+        self.assertEqual(mod.check_init(first), (True, []))
+        self.assertEqual(mod._effective_model(first), "claude-nonexistent-9")
+        # subtype "success" on an error result: is_error is the signal, and
+        # the status arrives as an integer.
+        self.assertEqual(result["subtype"], "success")
+        self.assertEqual(result["api_error_status"], 404)
+        out = mod.map_claude_result(result)
+        self.assertEqual(out[:3], ("failed", "not_found", 404))
+        self.assertIn("claude-nonexistent-9", out[3])
+        self.assertFalse(mod.claude_retryable(out[1], out[2]))
+
+
 if __name__ == "__main__":
     unittest.main()

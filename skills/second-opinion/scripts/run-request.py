@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run-request.py — execute a second-opinion API request with classified retries.
+"""run-request.py — execute a second-opinion review request with classified retries.
 
 Usage (build mode — the documented interface; the runner builds the request):
   run-request.py [--long] [--no-stream] --prompt-file <path>
@@ -7,11 +7,16 @@ Usage (build mode — the documented interface; the runner builds the request):
 Usage (legacy mode — bring-your-own request body):
   run-request.py [--long] [--no-stream] <provider> <request.json>
                  <output-base> [gemini-model]
-  provider     kimi | openai | deepseek | xai | zai | minimax | gemini
+  provider     kimi | openai | deepseek | xai | zai | minimax | gemini over
+               HTTP, or claude (build mode only), which runs the Claude Code
+               CLI on the user's subscription; see "The claude provider" below
   output-base  writes <base>-raw.json, <base>-text.md, <base>-log.txt,
                <base>-pid.txt, <base>-envelope.json, and (build mode)
                <base>-request.json — the built body, re-runnable via legacy
-               mode (gemini: append the resolved model as the 4th arg)
+               mode (gemini: append the resolved model as the 4th arg).
+               claude writes <base>-raw.jsonl (the CLI's stream-json capture)
+               and <base>-stderr.txt in place of -raw.json, and its
+               -request.json is a record only: legacy mode refuses claude
   --prompt-file  UTF-8 review prompt; the runner wraps it in the standard
                system+user message shape (SYSTEM_PROMPT)
   --model      build mode: override the model (else SECOND_OPINION_<PROVIDER>_MODEL,
@@ -30,13 +35,14 @@ Env:
                dead air tolerated between chunks — while --no-stream makes it the
                total wait for the whole response. This is a socket timeout either
                way, so it never bounds a streamed run's total duration; DEADLINE
-               does that.
+               does that. For claude it is a wall limit on each attempt.
   DEADLINE     TOTAL wall-clock budget in seconds across all attempts and
                backoffs (default: none). Set this to slightly less than the
                caller's own timeout — retries then can never overrun it. Without
                it, 4 attempts at MAX_TIME=480 can run 33 minutes inside a Bash
-               call that dies at 10.
-  ATTEMPTS     max attempts (default 4). Callers on a tight foreground budget
+               call that dies at 10. For claude it starts after the login
+               check, which has its own 20 s limit.
+  ATTEMPTS     max attempts (default 4; claude 2). Callers on a tight foreground budget
                should use 1 — a retry rarely fits a short window; the
                sanctioned background flow keeps the default.
 
@@ -82,7 +88,9 @@ gets a typed result instead of parsing the log file:
                 "attempts","detail","raw_path","log_path"}
   usage_error: {"status":"usage_error","detail"}
 Any of them also carries "redactions": {type: count} when the PII scan replaced
-something in the outgoing body (see "PII redaction" below).
+something in the outgoing body (see "PII redaction" below); never for claude,
+whose envelope adds effective_model, cost_usd_equivalent and raw_path
+(api-reference.md, "Claude backend", enumerates them).
 
 Exit codes: 0 = text extracted; 1 = failed after retries; 2 = usage/input error;
 3 = partial text on disk (the review was cut short but is readable).
@@ -139,6 +147,9 @@ process gone always finds the outcome:
     externally terminated, or the envelope write failed. SIGTERM/SIGINT/SIGKILL
     all end this process WITHOUT reaching emit(), so a cancelled run leaves no
     envelope. -log.txt usually says which, but a run can die before it opens.
+    On the claude path SIGTERM/SIGINT first stop the child and remove the
+    temp dir and pid file (exit 143); a SIGKILL leaves the child running to
+    the end of its review and the temp dir behind.
 
 The file describes the LATEST invocation at that output base: a previous run's
 envelope is removed as soon as this one knows its base. Prefer a fresh base per
@@ -146,6 +157,9 @@ invocation if you need to associate an envelope with a specific run.
 
 Streaming (default; --no-stream opts out)
 -----------------------------------------
+HTTP backends only. claude does not stream text: -raw.jsonl grows while the
+CLI runs, -text.md is written once at the end, and --no-stream has no effect.
+
 Two problems motivated it, both observed on a 51 KB high-effort review:
 
 1. Non-streaming waits with an idle socket for the WHOLE generation, so the
@@ -168,7 +182,8 @@ silently converts a slow-but-working request into a hard failure. Keep MAX_TIME
 generous (the 1800 default) and use DEADLINE to bound total time, which is the
 only thing that actually bounds a streamed run.
 
-Retries: up to 4 attempts. Transient failures (429, 5xx, network, timeout,
+Retries: up to 4 attempts (claude: 2, and its 429s and other 4xx are never
+retried). Transient failures (429, 5xx, network, timeout,
 empty/garbled body) back off ATTEMPT*15s; 429 honors a capped Retry-After.
 Deterministic failures (400 bad request, 404, a genuine 401/403 auth error,
 plus timeout_budget and output_cap above) fail fast with no wasted attempts.
@@ -176,6 +191,16 @@ The one exception is OpenAI's *flaky* 401 "insufficient permissions" on ~50 KB+
 inputs, which is transient and IS retried; a model the key's tier does not
 include (e.g. gpt-5.6-luna on some accounts) returns that message on all 4
 attempts and then fails.
+
+The claude provider
+-------------------
+Not an HTTP backend: the runner checks `claude auth status` (a subscription
+login, not an API key), then runs `claude -p` with no tools, settings, MCP
+servers or project files, in an empty temp dir, with an allowlisted env that
+drops every API key. It checks the CLI's init event for isolation, maps the
+last result event to an envelope, and sends the prompt file unredacted (the
+skills' prose rule still applies). POSIX only. Argv, env, mapping, envelope
+fields and limits: api-reference.md, "Claude backend".
 
 Stdlib only (urllib, json, ssl) — no dependencies, no venv.
 """
@@ -302,8 +327,8 @@ DEFAULT_EFFORT = "high"
 GEMINI_THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 
 # --- PII redaction (0.6.0) ---
-# Every outgoing body, in both modes, is scanned for identifiers a regex can
-# recognize with few false positives, and each match is replaced by a typed,
+# Every outgoing HTTP body, in both modes, is scanned for identifiers a regex
+# can recognize with few false positives, and each match is replaced by a typed,
 # numbered placeholder before anything is sent: the same value always gets the
 # same number within a run, so a reviewer can still tell two addresses apart.
 # No flag turns it off. The scan walks the final request object, keys and

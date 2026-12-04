@@ -77,7 +77,9 @@ these parts, in this order, and nothing else:
    security and card numbers and the credentials it recognizes, and the
    envelope's `redactions` field counts them (api-reference.md, "PII
    redaction"); it cannot recognize a name, an address, or a secret with no
-   telling prefix or label, so those are yours. A finding that quotes
+   telling prefix or label, so those are yours. For `claude` the runner
+   replaces nothing, so there this rule is the only redaction; it holds for
+   every provider the prompt goes to. A finding that quotes
    a placeholder concerns the redacted value, or is an artifact of the
    replacement; check it against your file.
 3. **Launch one background Bash task per run**, all on the same prompt file,
@@ -99,12 +101,13 @@ these parts, in this order, and nothing else:
 4. **Wait for each task's exit notification**; do not poll. The base's
    `-envelope.json` is the outcome: read its `status` first. The review is the
    base's `-text.md`. A `-log.txt`, a `-pid.txt` and an empty `-text.md`
-   appear at launch; none of them is an outcome.
+   (for `claude`, a growing `-raw.jsonl`) appear at launch; none of them is
+   an outcome.
 
 ## Choosing providers and flags
 
 `<provider>` is a provider name, not a model id: `openai`, `kimi`, `zai`,
-`deepseek`, `xai`, `minimax`, `gemini`.
+`deepseek`, `xai`, `minimax`, `gemini`, `claude`.
 
 - **Which provider, model and effort for which review:** Read
   `<base directory>/../second-opinion/routing.md` before choosing them; the

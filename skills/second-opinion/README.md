@@ -30,7 +30,9 @@ line numbers, a second round), use `/second-opinion:direct`.
 2. The main session launches the command as a background task.
 3. The runner, `scripts/run-request.py` (plain Python, no packages), sends
    the request, streams the answer to `review-<provider>-text.md`, and
-   writes `review-<provider>-envelope.json` when it ends.
+   writes `review-<provider>-envelope.json` when it ends. For `claude` it
+   runs the Claude Code CLI with no tools, settings or project files, and
+   writes the review when the CLI finishes.
 4. Claude reads the review from disk. The envelope's `status` says how it
    ended: `completed`, `partial` (cut short; see
    [Using a partial review](../../README.md#using-a-partial-review)),
@@ -60,12 +62,15 @@ runner on 2026-12-01. "(default)" marks each provider's default.
 | MiniMax | `MiniMax-M3.1-Flash` (default) | Cheap, fast independent opinion | $0.15 / $0.60 | 1M ctx; one price at every length |
 | Gemini | `gemini-4-hydrogen` (default) | Fast review, second pick | $1.50 / $7.50 | 1M ctx; free tier per Google's pricing page |
 | Gemini | `gemini-4-neon` | In-depth Gemini review | $3.00 / $15.00 | 1M ctx; paid keys only |
+| Claude | `claude-opus-5-5` (default) | Another opinion at no API cost; never the cross-family one | none: runs on a Claude subscription and counts against its usage limit | the main session's own family (Measured reviews) |
+| Claude | `claude-fable-5-2` | Alternative to the default | none, as above | about 3 min a review; not measured on documents |
 
 Kimi has the highest per-token price of the defaults. For a quick or cheap
 check, use OpenAI's, DeepSeek's, MiniMax's or xAI's default.
 
 **Reasoning level.** Every provider except Gemini is asked for
-`reasoning_effort: high`, the highest level all of them accept. Gemini runs
+`reasoning_effort: high` (Claude through its CLI's `--effort high`), the
+highest level all of them accept. Gemini runs
 at its model's own default, which is `high` for both models above. Pass
 `--effort low` for a quick check, or a higher level for a hard problem where
 the provider offers one. Details: [routing.md](routing.md#effort).
@@ -91,6 +96,17 @@ on 2026-09-25/26. The evidence for each default change is in
 | `gemini-4-hydrogen` * | 3 | $0.14–0.16 | 1 min | 9 of 9 | 1 of 3 |
 | `grok-4.7` | 1 | $0.34 | 9.6 min | 3 of 3 | 1 of 1 |
 | `gemini-4-neon` * | 2 | $0.34–0.40 | 2–2.5 min | 6 of 6 | 2 of 2 |
+| `claude-opus-5-5` † | 3 | none (about $0.26 at API prices) | 2 min | 9 of 9 | 3 of 3 |
+| `claude-fable-5-2` † | 3 | none | 3 min | 9 of 9 | 3 of 3 |
+
+† 2026-12-04, at `high`, run the way the runner runs Claude (no project
+context), scored blind by another scorer. `claude-opus-5-5` made no false
+claims and 10–11 other valid findings a run; given the full project
+context (CLAUDE.md, memory, settings), the same model found about half as
+many. Across six context-free runs it found a design gap once, where
+`gpt-6.2-sol` found it in 3 of 3,
+so a Claude review adds to the cross-family ones and replaces none.
+`--effort xhigh` took about 5 minutes for no better result.
 
 Reasoning-token counts vary two- to threefold between runs, so read costs as
 orders of magnitude. Wrong claims count as much as catches: `grok-4.3`

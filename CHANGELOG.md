@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.9.0 — 2026-12
+
+- **Claude as a reviewer: the `claude` backend.** The runner runs the
+  Claude Code CLI (`claude -p`) on the user's Claude subscription, at no
+  API cost: no tools, no settings, MCP servers, CLAUDE.md or memory, in an
+  empty temp dir, with an environment that drops every API key. Default
+  `claude-opus-5-5` at `high`; `SECOND_OPINION_CLAUDE_MODEL` overrides it.
+  Build mode only.
+- **It is an extra opinion, never the cross-family one.** In a blind
+  bake-off on the planted-bug diff (2026-12-04, three runs each), Opus 5.5
+  at `high` found 9 of 9 planted bugs and the real bug 3 of 3, with 10–11
+  other valid findings a run, no false claims, about 2 minutes. Given the
+  full project context, it found about half as many. It found the design
+  gap that `gpt-6.2-sol` finds every time in 1 of 6 runs, so routing lists
+  it as "another independent opinion at no API cost" and never counts it
+  as a second in-depth opinion. `claude-fable-5-2` matched it on the real
+  bug in about 3 minutes; `xhigh` took about 5 minutes for no gain.
+- **Safeguards:** the runner checks `claude auth status` first and refuses
+  (`usage_error`, nothing sent) unless the profile has a subscription
+  login. It checks the CLI's `init` event and fails the run `isolation` if
+  a tool, MCP server, skill, slash command, non-built-in plugin or API key
+  shows up. Two attempts by default; a 429 is treated as the usage limit
+  and never retried. New error classes `isolation` and `launch`; the
+  envelope adds `effective_model`, `cost_usd_equivalent` and `raw_path`.
+- **No regex redaction for Claude:** the prompt file goes to the CLI
+  unchanged. Both skills' rule to replace names, personal information and
+  credentials still applies.
+- POSIX only. Details: api-reference.md, "Claude backend".
+
 ## 0.8.0 — 2026-12
 
 - **The runner replaces credentials too.** A new `secret` type

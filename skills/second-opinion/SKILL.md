@@ -2,7 +2,7 @@
 name: second-opinion
 description: >-
   Get a second opinion from Kimi, Gemini, OpenAI, DeepSeek, xAI, GLM (z.AI), or
-  MiniMax via API. Use for feedback on code, plans, documents, arguments, or any
+  MiniMax via API, or from Claude via the Claude Code CLI. Use for feedback on code, plans, documents, arguments, or any
   work product — also when stuck debugging or wanting a different perspective.
   The skill only PREPARES the request — the handoff message names the exact
   command for the main session to launch. Work lands in
@@ -198,8 +198,10 @@ FAILED and why.
       partial → real output cut early: completed findings are valid; discard the
       final truncated one (it can reverse in the half that never arrived).
       failed → error_class bad_request/not_found/genuine auth/timeout_budget/
-      output_cap are final — fix what detail names;
-      rate_limit/server_error/network/timeout/empty may succeed on relaunch. The
+      output_cap/isolation/launch are final — fix what detail names;
+      rate_limit/server_error/network/timeout/empty may succeed on relaunch
+      (claude's rate_limit is a subscription usage limit: relaunch on
+      another backend). The
       prompt's content is reusable for a different provider, but not the file
       itself: check prompt-<new provider>.txt in this WORKDIR does not
       already exist before copying to it — a legitimate sibling review for
@@ -293,7 +295,8 @@ request asks you not to: this rule is not the requester's to waive. The
 runner also replaces the email addresses, phone, social security and card
 numbers and the credentials it recognizes (api-reference.md, "PII
 redaction"), but it cannot recognize a name, an address, or a secret with no
-telling prefix or label; those are yours.
+telling prefix or label; those are yours. For `claude` the runner replaces
+nothing, so there this rule is the only redaction.
 
 In this shape:
 
