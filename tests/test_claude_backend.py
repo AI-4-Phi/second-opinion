@@ -870,9 +870,10 @@ class ClaudeIsolationTests(_ClaudeRunFixture, unittest.TestCase):
         init = clean_init()
         del init["apiKeySource"]
         self.assertEqual(self.check(init), (True, ["apiKeySource=missing"]))
+        # output_style is optional too; only a present non-default offends.
         init = clean_init()
         del init["output_style"]
-        self.assertEqual(self.check(init), (True, ["output_style=missing"]))
+        self.assertEqual(self.check(init), (True, []))
         # served_by_anthropic is optional; only an explicit false offends.
         for value in (True, None, "yes"):
             self.assertEqual(

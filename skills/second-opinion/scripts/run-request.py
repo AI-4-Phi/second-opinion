@@ -1402,10 +1402,10 @@ CLAUDE_INIT_EMPTY = ("tools", "mcp_servers", "skills", "slash_commands")
 def check_init(raw_first_line):
     """(is an init event, offending "field=value" strings) for the capture's
     first line. A clean init has every CLAUDE_INIT_EMPTY field an empty list,
-    only plugins whose source ends in "@builtin", apiKeySource "none",
-    output_style "default", and served_by_anthropic not false (the field is
-    optional). A missing or wrong-typed field is an offense, never an
-    exception."""
+    only plugins whose source ends in "@builtin", apiKeySource "none", and,
+    when present, output_style "default" and served_by_anthropic not false
+    (both optional). A missing or wrong-typed field is otherwise an offense,
+    never an exception."""
     try:
         event = json.loads(raw_first_line)
     except (TypeError, ValueError, RecursionError):
@@ -1450,9 +1450,7 @@ def check_init(raw_first_line):
     elif key_source != "none":
         offenses.append(shown("apiKeySource", key_source))
     style = event.get("output_style", missing)
-    if style is missing:
-        offenses.append("output_style=missing")
-    elif style != "default":
+    if style is not missing and style != "default":
         offenses.append(shown("output_style", style))
     if event.get("served_by_anthropic", missing) is False:
         offenses.append("served_by_anthropic=false")

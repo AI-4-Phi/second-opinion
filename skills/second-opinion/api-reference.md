@@ -755,10 +755,10 @@ makes every successful review fail `isolation`. As soon as that line is
 complete, and again when the child exits, the runner checks that `tools`,
 `mcp_servers`, `skills` and `slash_commands` are empty lists, that every
 plugin's `source` ends in `@builtin` (2.1.337 reports six built-in
-plugins), that `apiKeySource` is `"none"`, that `output_style` is
-`"default"`, and that `served_by_anthropic`, when present, is not `false`.
-A missing or wrong-typed field counts as an offense (`served_by_anthropic`
-may be missing). Any offense stops the
+plugins), that `apiKeySource` is `"none"`, and, when present, that
+`output_style` is `"default"` and `served_by_anthropic` is not `false`.
+A missing or wrong-typed field counts as an offense (`output_style` and
+`served_by_anthropic` may be missing). Any offense stops the
 child and fails the run `isolation`, whatever the result later says. A
 first line that is not an `init` event is logged; then a successful review
 is refused (`isolation`, "isolation unverified"), while an error result
