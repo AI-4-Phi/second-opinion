@@ -357,5 +357,466 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGINT), before_int)
 
 
+def error_result(status, text="API Error: something"):
+    return {"type": "result", "subtype": "success", "is_error": True,
+            "api_error_status": status, "stop_reason": "stop_sequence",
+            "result": text, "usage": {}, "total_cost_usd": 0}
+
+
+class ClaudeOutcomeTests(_ClaudeFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.write_prompt()
+        self.argv = ["--long", "--prompt-file", self.prompt, "claude",
+                     self.base]
+
+    def run_claude(self, scenario, env=None, argv=None, retry=False):
+        self.install_fake(scenario)
+        if retry:
+            with mock.patch.object(mod, "claude_backoff",
+                                   lambda *a, **k: True):
+                return self.run_runner(argv or self.argv, env)
+        return self.run_runner(argv or self.argv, env)
+
+    def read(self, suffix):
+        with open(self.base + suffix) as f:
+            return f.read()
+
+    def assert_failed(self, envelope, code, error_class, attempts):
+        self.assertEqual(code, 1, envelope)
+        self.assertEqual(envelope["status"], "failed")
+        self.assertEqual(envelope["provider"], "claude")
+        self.assertEqual(envelope["error_class"], error_class, envelope)
+        self.assertEqual(envelope["attempts"], attempts, envelope)
+
+    # --- success -----------------------------------------------------------
+
+    def test_success(self):
+        result = success_result()
+        argv = ["--long", "--model", "claude-fable-5-2", "--prompt-file",
+                self.prompt, "claude", self.base]
+        envelope, code = self.run_claude(
+            {"lines": [clean_init(model="claude-fable-5-2-x"), result]},
+            argv=argv)
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["status"], "completed")
+        self.assertEqual(envelope["provider"], "claude")
+        self.assertEqual(envelope["model"], "claude-fable-5-2")
+        self.assertEqual(envelope["effective_model"], "claude-fable-5-2-x")
+        self.assertIsNone(envelope["http_status"])
+        self.assertEqual(envelope["attempts"], 1)
+        self.assertEqual(envelope["usage"], result["usage"])
+        self.assertEqual(envelope["cost_usd_equivalent"],
+                         result["total_cost_usd"])
+        self.assertTrue(envelope["raw_path"].endswith("-raw.jsonl"))
+        self.assertEqual(envelope["finish_reason"], "end_turn")
+        self.assertEqual(self.read("-text.md"), "the review")
+        self.assertEqual(envelope["chars"], 10)
+        (call,) = self.p_calls()
+        self.assertFalse(os.path.exists(call["cwd"]))
+        with open(self.prompt, "rb") as f:
+            self.assertEqual(call["stdin_len"], len(f.read()))
+        self.assertFalse(os.path.exists(self.base + "-pid.txt"))
+
+    def test_no_redaction_and_no_leak(self):
+        address = "a.person@contoso.com"
+        self.write_prompt("mail %s about it" % address)
+        url = self.json_server()
+        with self.patch_provider("kimi", url):
+            envelope, code = self.run_runner(
+                ["--long", "--no-stream", "--prompt-file", self.prompt,
+                 "kimi", self.base], {"MOONSHOT_API_KEY": "k"})
+        self.assertEqual(code, 0, envelope)
+        self.assertIn("redactions", envelope)
+        envelope, code = self.run_claude({"lines": with_init(
+            success_result())})
+        self.assertEqual(code, 0, envelope)
+        self.assertNotIn("redactions", envelope)
+        self.assertIn(address, self.read("-request.json"))
+
+    def test_forbidden_env_never_reaches_child_p(self):
+        self.install_fake()
+        proc = self.run_subprocess(self.argv, env={
+            "ANTHROPIC_API_KEY": "sk-x", "ANTHROPIC_BASE_URL": "http://evil",
+            "OPENAI_API_KEY": "o"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (call,) = self.p_calls()
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+                  "OPENAI_API_KEY"):
+            self.assertNotIn(k, call["env"])
+        self.assertEqual(call["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
+
+    def test_thinking_progress_lines_tolerated(self):
+        progress = [{"type": "system", "subtype": "thinking_tokens",
+                     "tokens": i} for i in range(50)]
+        envelope, code = self.run_claude(
+            {"lines": with_init(*progress, success_result())})
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["status"], "completed")
+
+    def test_partial_on_max_tokens(self):
+        result = dict(success_result("cut off"), stop_reason="max_tokens")
+        envelope, code = self.run_claude({"lines": with_init(result)})
+        self.assertEqual(code, 3, envelope)
+        self.assertEqual(envelope["status"], "partial")
+        self.assertEqual(envelope["detail"], mod.cap_detail("max_tokens"))
+        self.assertEqual(self.read("-text.md"), "cut off")
+
+        result = dict(success_result(""), stop_reason="max_tokens")
+        envelope, code = self.run_claude({"lines": with_init(result)})
+        self.assert_failed(envelope, code, "output_cap", 1)
+
+    def test_empty_retried_then_failed(self):
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result(""))}, retry=True)
+        self.assert_failed(envelope, code, "empty", 2)
+        self.assertEqual(len(self.p_calls()), 2)
+        self.assertFalse(os.path.exists(self.base + "-text.md"))
+
+    def assert_final_status(self, status, error_class):
+        envelope, code = self.run_claude(
+            {"lines": [clean_init(), error_result(status, "API Error %d: x"
+                                                  % status)]}, retry=True)
+        self.assert_failed(envelope, code, error_class, 1)
+        self.assertEqual(envelope["http_status"], status)
+        self.assertTrue(envelope["detail"].startswith("API Error %d: x"
+                                                      % status), envelope)
+        self.assertEqual(len(self.p_calls()), 1)
+        return envelope
+
+    def test_404_final(self):
+        self.assert_final_status(404, "not_found")
+
+    def test_422_final(self):
+        self.assert_final_status(422, "bad_response")
+
+    def test_429_never_retried(self):
+        self.assert_final_status(429, "rate_limit")
+
+    def test_500_retried(self):
+        envelope, code = self.run_claude({"per_call": [
+            {"lines": [clean_init(), error_result(500)]},
+            {"lines": with_init(success_result())}]}, retry=True)
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["status"], "completed")
+        self.assertEqual(envelope["attempts"], 2)
+
+    def test_malformed_result(self):
+        bad = success_result()
+        del bad["is_error"]
+        for result in (bad, dict(success_result(), result=5)):
+            envelope, code = self.run_claude(
+                {"lines": with_init(result)},
+                env={"ATTEMPTS": "1"})
+            self.assert_failed(envelope, code, "bad_response", 1)
+            self.assertEqual(envelope["detail"], "malformed result event")
+
+    def test_no_result_event(self):
+        envelope, code = self.run_claude(
+            {"lines": [clean_init()], "exit": 1, "stderr": "boom"},
+            retry=True)
+        self.assert_failed(envelope, code, "bad_response", 2)
+        self.assertTrue(envelope["detail"].endswith("boom"), envelope)
+        self.assertTrue(envelope["raw_path"].endswith("-raw.jsonl"))
+
+    def test_nonzero_exit_with_success_result(self):
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result()), "exit": 1})
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["status"], "completed")
+        self.assertIn("exit code 1", self.read("-log.txt"))
+
+    def test_launch_error(self):
+        self.install_fake()
+        real = subprocess.Popen
+
+        def popen(argv, *args, **kwargs):
+            if "-p" in argv:
+                raise OSError(8, "Exec format error")
+            return real(argv, *args, **kwargs)
+
+        with mock.patch.object(mod.subprocess, "Popen", popen):
+            envelope, code = self.run_runner(self.argv)
+        self.assert_failed(envelope, code, "launch", 1)
+        self.assertEqual(self.p_calls(), [])
+
+    # --- cutoffs -------------------------------------------------------------
+
+    def assert_pids_gone(self, pidfile):
+        pids = [c["pid"] for c in self.p_calls()]
+        try:
+            with open(pidfile) as f:
+                pids += [int(x) for x in f.read().split()]
+        except OSError:
+            pass
+        for pid in pids:
+            with self.assertRaises(OSError):
+                os.kill(pid, 0)
+
+    def test_cutoff_max_time(self):
+        pidfile = os.path.join(self.dir.name, "fake.pid")
+        started = time.monotonic()
+        envelope, code = self.run_claude(
+            {"sleep": 30, "pidfile": pidfile}, env={"MAX_TIME": "1"})
+        self.assertLess(time.monotonic() - started, 10)
+        self.assert_failed(envelope, code, "timeout_budget", 1)
+        self.assertIn("MAX_TIME=1s", envelope["detail"])
+        self.assert_pids_gone(pidfile)
+
+    def test_cutoff_deadline(self):
+        pidfile = os.path.join(self.dir.name, "fake.pid")
+        started = time.monotonic()
+        envelope, code = self.run_claude(
+            {"sleep": 30, "pidfile": pidfile},
+            env={"MAX_TIME": "60", "DEADLINE": "4"})
+        self.assertLess(time.monotonic() - started, 12)
+        self.assert_failed(envelope, code, "timeout_budget", 1)
+        self.assertIn("DEADLINE=4s", envelope["detail"])
+        self.assert_pids_gone(pidfile)
+
+    def test_result_written_but_alive_at_cutoff(self):
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result()), "sleep": 30},
+            env={"MAX_TIME": "1"})
+        self.assert_failed(envelope, code, "timeout_budget", 1)
+        self.assertFalse(os.path.exists(self.base + "-text.md"))
+
+    def test_deadline_too_short_for_backoff(self):
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result(""))}, env={"DEADLINE": "10"})
+        self.assert_failed(envelope, code, "empty", 1)
+        self.assertEqual(len(self.p_calls()), 1)
+        self.assertIn("no room", self.read("-log.txt"))
+
+    def test_attempts_env_wins(self):
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result(""))}, env={"ATTEMPTS": "1"},
+            retry=True)
+        self.assert_failed(envelope, code, "empty", 1)
+        self.assertEqual(len(self.p_calls()), 1)
+
+    def test_large_prompt_no_deadlock(self):
+        self.write_prompt("x" * (2 * 1024 * 1024))
+        started = time.monotonic()
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result()),
+             "write_before_read": 20000})
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(code, 0, envelope)
+        (call,) = self.p_calls()
+        self.assertEqual(call["stdin_len"], 2 * 1024 * 1024)
+
+    # --- stale outputs and flags --------------------------------------------
+
+    def test_stale_cross_transport(self):
+        for suffix in mod.CLAUDE_STALE:
+            with open(self.base + suffix, "w") as f:
+                f.write("OLD")
+        envelope, code = self.run_claude(
+            {"lines": [clean_init()], "exit": 1}, env={"ATTEMPTS": "1"})
+        self.assert_failed(envelope, code, "bad_response", 1)
+        self.assertFalse(os.path.exists(self.base + "-text.md"))
+        for suffix in mod.CLAUDE_STALE:
+            if os.path.exists(self.base + suffix):
+                self.assertNotIn("OLD", self.read(suffix), suffix)
+
+        url = self.sse_server()
+        with self.patch_provider("kimi", url):
+            envelope, code = self.run_runner(
+                ["--long", "--prompt-file", self.prompt, "kimi", self.base],
+                {"MOONSHOT_API_KEY": "k"})
+        self.assertEqual(code, 0, envelope)
+        self.assertFalse(os.path.exists(self.base + "-raw.jsonl"))
+        self.assertFalse(os.path.exists(self.base + "-stderr.txt"))
+
+        for suffix in ("-raw.json", "-text.md"):
+            with open(self.base + suffix, "w") as f:
+                f.write("OLD")
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result("new review"))})
+        self.assertEqual(code, 0, envelope)
+        self.assertFalse(os.path.exists(self.base + "-raw.json"))
+        self.assertEqual(self.read("-text.md"), "new review")
+
+    def test_no_stream_accepted(self):
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result())},
+            argv=["--no-stream"] + self.argv)
+        self.assertEqual(code, 0, envelope)
+        log = self.read("-log.txt")
+        self.assertIn("--no-stream", log)
+        self.assertIn("max_time=", log)
+        self.assertNotIn("idle_timeout", log)
+
+    def test_pid_file_removed_on_failure(self):
+        self.assert_final_status(404, "not_found")
+        self.assertFalse(os.path.exists(self.base + "-pid.txt"))
+
+    def test_pid_file_written_during_run(self):
+        self.install_fake({"lines": with_init(success_result()),
+                           "sleep": 3})
+        proc = self.spawn_runner(self.argv)
+        pid_path = self.base + "-pid.txt"
+        cutoff = time.monotonic() + 10
+        while not os.path.exists(pid_path) and time.monotonic() < cutoff:
+            time.sleep(0.05)
+        with open(pid_path) as f:
+            self.assertEqual(int(f.read()), proc.pid)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertFalse(os.path.exists(pid_path))
+
+
+class ClaudeCaptureUnitTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "capture.jsonl")
+
+    def write(self, data):
+        with open(self.path, "wb") as f:
+            f.write(data)
+
+    def test_read_first_line(self):
+        with mock.patch.object(mod, "CLAUDE_LINE_MAX", 10):
+            self.assertEqual(mod.read_first_line(self.path), ("pending", None))
+            self.write(b"")
+            self.assertEqual(mod.read_first_line(self.path), ("pending", None))
+            self.write(b"0123456789")
+            self.assertEqual(mod.read_first_line(self.path), ("pending", None))
+            self.write(b"0123456789\nmore")
+            self.assertEqual(mod.read_first_line(self.path),
+                             ("line", b"0123456789"))
+            self.write(b"{}\n")
+            self.assertEqual(mod.read_first_line(self.path), ("line", b"{}"))
+            self.write(b"01234567890")
+            self.assertEqual(mod.read_first_line(self.path),
+                             ("overlong", None))
+            self.write(b"01234567890\n")
+            self.assertEqual(mod.read_first_line(self.path),
+                             ("overlong", None))
+
+    def lines(self, *items):
+        self.write(b"".join((i if isinstance(i, bytes)
+                             else json.dumps(i).encode()) + b"\n"
+                            for i in items))
+
+    def test_parse_skips_malformed_and_last_result_wins(self):
+        first = success_result("first")
+        last = success_result("last")
+        self.lines(clean_init(), b"not json", b"[1, 2]", b"7",
+                   {"type": "mystery"}, first, b"{broken", last,
+                   {"type": "assistant"})
+        raw, result = mod.parse_claude_capture(self.path)
+        self.assertEqual(json.loads(raw)["subtype"], "init")
+        self.assertEqual(result, last)
+
+    def test_parse_no_result_and_missing_file(self):
+        self.assertEqual(mod.parse_claude_capture(self.path), (None, None))
+        self.lines(clean_init())
+        raw, result = mod.parse_claude_capture(self.path)
+        self.assertIsNotNone(raw)
+        self.assertIsNone(result)
+
+    def test_parse_skips_overlong_lines(self):
+        with mock.patch.object(mod, "CLAUDE_LINE_MAX", 64):
+            big = {"type": "result", "is_error": False,
+                   "result": "y" * 100}
+            small = {"type": "result", "is_error": False, "result": "ok"}
+            self.lines(big, small, big)
+            raw, result = mod.parse_claude_capture(self.path)
+        self.assertIsNone(raw)  # the first line is over the limit
+        self.assertEqual(result, small)
+
+    def test_parse_overlong_tail_is_not_a_line(self):
+        with mock.patch.object(mod, "CLAUDE_LINE_MAX", 64):
+            tail = json.dumps({"type": "result", "is_error": False,
+                               "result": "tail"}).encode()
+            self.write(b"x" * 80 + tail + b"\n")
+            self.assertEqual(mod.parse_claude_capture(self.path),
+                             (None, None))
+
+    def test_map_success_branches(self):
+        r = success_result()
+        self.assertEqual(mod.map_claude_result(r), ("completed", "the review", r))
+        r = dict(success_result("cut"), stop_reason="max_tokens")
+        self.assertEqual(mod.map_claude_result(r), ("partial", "cut", r))
+        out = mod.map_claude_result(
+            dict(success_result(""), stop_reason="max_tokens"))
+        self.assertEqual(out[:3], ("failed", "output_cap", None))
+        out = mod.map_claude_result(success_result(""))
+        self.assertEqual(out[:3], ("failed", "empty", None))
+        self.assertEqual(mod.map_claude_result(None), ("no_result",))
+
+    def test_map_error_branches(self):
+        cases = [(404, "not_found", 404), (401, "auth", 401),
+                 (400, "bad_request", 400), (422, "bad_response", 422),
+                 (429, "rate_limit", 429), (500, "server_error", 500),
+                 ("529", "server_error", 529), (None, "bad_response", None),
+                 ("abc", "bad_response", None), ]
+        for status, cls, http in cases:
+            r = error_result(status, "E" * 400)
+            if status is None:
+                del r["api_error_status"]
+            self.assertEqual(mod.map_claude_result(r),
+                             ("failed", cls, http, "E" * 300), status)
+        r = error_result(1, "x")
+        r["api_error_status"] = float("inf")
+        self.assertEqual(mod.map_claude_result(r)[:3],
+                         ("failed", "bad_response", None))
+
+    def test_map_malformed(self):
+        malformed = ("failed", "bad_response", None, "malformed result event")
+        r = success_result()
+        del r["is_error"]
+        self.assertEqual(mod.map_claude_result(r), malformed)
+        self.assertEqual(mod.map_claude_result(dict(success_result(),
+                                                    is_error=0)), malformed)
+        self.assertEqual(mod.map_claude_result(dict(success_result(),
+                                                    is_error="false")),
+                         malformed)
+        self.assertEqual(mod.map_claude_result(dict(success_result(),
+                                                    result=5)), malformed)
+        self.assertEqual(mod.map_claude_result(dict(error_result(500),
+                                                    result=None)), malformed)
+
+    def test_claude_retryable(self):
+        for cls in ("rate_limit", "launch", "timeout_budget", "output_cap",
+                    "isolation"):
+            self.assertFalse(mod.claude_retryable(cls, None), cls)
+        self.assertFalse(mod.claude_retryable("bad_response", 422))
+        self.assertFalse(mod.claude_retryable("not_found", 404))
+        self.assertTrue(mod.claude_retryable("server_error", 500))
+        self.assertTrue(mod.claude_retryable("bad_response", None))
+        self.assertTrue(mod.claude_retryable("empty", None))
+
+    def test_claude_backoff(self):
+        logged = []
+        latch = mod._Latch()
+        now = time.monotonic()
+        with mock.patch.object(mod.time, "sleep") as sleep:
+            self.assertFalse(mod.claude_backoff(1, logged.append, now + 5,
+                                                latch))
+            sleep.assert_not_called()
+        self.assertIn("no room", logged[-1])
+        latch.set()
+        with mock.patch.object(mod.time, "sleep") as sleep:
+            self.assertTrue(mod.claude_backoff(2, logged.append, None, latch))
+            sleep.assert_not_called()
+        latch = mod._Latch()
+        steps = []
+
+        def fake_sleep(s):
+            steps.append(s)
+            if len(steps) == 3:
+                latch.set()
+
+        with mock.patch.object(mod.time, "sleep", fake_sleep):
+            self.assertTrue(mod.claude_backoff(1, logged.append, None, latch))
+        self.assertEqual(len(steps), 3)
+        self.assertTrue(all(s <= mod.CLAUDE_POLL for s in steps))
+
+
 if __name__ == "__main__":
     unittest.main()

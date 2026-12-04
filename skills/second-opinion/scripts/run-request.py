@@ -1190,12 +1190,160 @@ def claude_preflight(exe, env, cwd, latch, live):
             % shown[:64])
 
 
-def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live):
+CLAUDE_STALE = ("-text.md", "-raw.json", "-raw.jsonl", "-stderr.txt")
+# Final for claude whatever retryable() says: a subscription usage limit lasts
+# hours (every 429 is treated as one), and the rest fail identically again.
+CLAUDE_FINAL = {"rate_limit", "launch", "timeout_budget", "output_cap",
+                "isolation"}
+
+
+def read_first_line(path):
+    """The capture's first line, once complete: ("line", raw bytes without the
+    newline) | ("pending", None) | ("overlong", None). A line may hold up to
+    CLAUDE_LINE_MAX bytes before its newline; reads at most one byte more."""
+    limit = CLAUDE_LINE_MAX
+    try:
+        with open(path, "rb") as f:
+            data = f.read(limit + 1)
+    except OSError:
+        return ("pending", None)
+    nl = data.find(b"\n")
+    if nl != -1:
+        return ("line", data[:nl])
+    if len(data) > limit:
+        return ("overlong", None)
+    return ("pending", None)
+
+
+def _capture_lines(f):
+    """Yield each line of a binary capture (newline stripped), or None for a
+    line over CLAUDE_LINE_MAX bytes; memory stays bounded by the limit."""
+    limit = CLAUDE_LINE_MAX
+    while True:
+        chunk = f.readline(limit + 1)
+        if not chunk:
+            return
+        if chunk.endswith(b"\n"):
+            yield chunk[:-1]
+        elif len(chunk) <= limit:
+            yield chunk  # last line, no newline (a child cut off mid-write)
+        else:
+            while True:  # discard the rest of the overlong line
+                rest = f.readline(65536)
+                if not rest or rest.endswith(b"\n"):
+                    break
+            yield None
+
+
+def parse_claude_capture(path):
+    """(raw first line or None, the last well-formed `result` event or None)
+    from a stream-json capture. Overlong, malformed and non-object lines are
+    skipped; unknown event types are ignored."""
+    first, result, seen_first = None, None, False
+    try:
+        with open(path, "rb") as f:
+            for line in _capture_lines(f):
+                if not seen_first:
+                    first, seen_first = line, True
+                if line is None:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "result":
+                    result = event
+    except OSError:
+        pass
+    return first, result
+
+
+def map_claude_result(result):
+    """Map the last `result` event to an outcome:
+    ("completed"|"partial", text, result) | ("failed", error_class,
+    http_status, detail) | ("no_result",)."""
+    if result is None:
+        return ("no_result",)
+    is_error, text = result.get("is_error"), result.get("result")
+    if type(is_error) is not bool or not isinstance(text, str):
+        return ("failed", "bad_response", None, "malformed result event")
+    stop = result.get("stop_reason")
+    if is_error:
+        try:
+            status = int(result.get("api_error_status"))
+        except (TypeError, ValueError, OverflowError):
+            status = None
+        detail = text[:300] or "claude reported an error with no message"
+        if status is None:
+            return ("failed", "bad_response", None, detail)
+        return ("failed", classify(status, None, b"")[0], status, detail)
+    if not text:
+        if stop == "max_tokens":
+            return ("failed", "output_cap", None,
+                    cap_exhausted_detail("max_tokens"))
+        return ("failed", "empty", None, "claude returned an empty result")
+    return ("partial" if stop == "max_tokens" else "completed", text, result)
+
+
+def claude_retryable(error_class, http_status):
+    if error_class in CLAUDE_FINAL:
+        return False
+    if http_status is not None and 400 <= http_status < 500:
+        return False  # the same request fails the same way (422 included)
+    return retryable(error_class, "", CLAUDE)
+
+
+def claude_backoff(attempt, logline, deadline_ts, latch):
+    """Sleep before the next attempt in steps of at most CLAUDE_POLL, waking
+    early on the latch (True; the caller checks it). False = the deadline
+    leaves no room for the backoff."""
+    delay = attempt * 15
+    if deadline_ts is not None and time.monotonic() + delay >= deadline_ts:
+        logline("deadline leaves no room for a %gs backoff — stopping" % delay)
+        return False
+    logline("backoff %gs" % delay)
+    end = time.monotonic() + delay
+    while not latch.is_set():
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(CLAUDE_POLL, left))
+    return True
+
+
+def _stderr_tail(path):
+    """The last 300 chars of the last 4 KB of the child's stderr, or ""."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            data = f.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace").strip()[-300:]
+
+
+def _effective_model(first):
+    """The `model` of the init event on the capture's first line, or None."""
+    try:
+        event = json.loads(first)
+    except (TypeError, ValueError):
+        return None
+    if (isinstance(event, dict) and event.get("type") == "system"
+            and event.get("subtype") == "init"
+            and isinstance(event.get("model"), str)):
+        return event["model"]
+    return None
+
+
+def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live,
+                 request_bytes, long_ok, stream, max_time, deadline,
+                 max_attempts):
     """Everything between the temp dir and the envelope. Returns an outcome:
     ("usage_error", detail) | ("envelope", envelope_dict, exit_code); on the
     latch the returned value is ignored."""
-    refused = claude_preflight(exe, claude_child_env(os.environ), tmp, latch,
-                               live)
+    env = claude_child_env(os.environ)
+    refused = claude_preflight(exe, env, tmp, latch, live)
     if refused is not None:
         return ("usage_error", refused)
     if latch.is_set():
@@ -1206,7 +1354,177 @@ def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live):
     except OSError as e:
         return ("usage_error", "cannot write %s (%s)"
                 % (base + "-request.json", e))
-    return ("usage_error", "claude backend not implemented")
+    # Clear both transports' outputs (see the HTTP path's stale cleanup).
+    for suffix in CLAUDE_STALE:
+        try:
+            os.remove(base + suffix)
+        except OSError:
+            pass
+    log_path = base + "-log.txt"
+    try:
+        log = open(log_path, "a", encoding="utf-8")
+    except OSError as e:
+        return ("usage_error", "cannot write to output base %r (%s)"
+                % (base, e))
+    try:
+        def logline(s):
+            log.write(s + "\n")
+            log.flush()
+
+        # The orphan-kill pid file; no signal handlers here: the latch owns
+        # signals, and run_claude's finally removes the file.
+        pid_path = base + "-pid.txt"
+        try:
+            with open(pid_path, "w") as f:
+                f.write("%d\n" % os.getpid())
+            live.pid_path = pid_path
+        except OSError:
+            pass  # a missing pid file must never stop the actual request
+
+        started = time.monotonic()
+        deadline_ts = started + deadline if deadline is not None else None
+        # Always max_time: the cutoff is a wall limit, not HTTP's idle timeout.
+        logline("=== run %s provider=%s model=%s bytes=%d attempts<=%d "
+                "max_time=%gs%s%s ===" %
+                (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), CLAUDE, model,
+                 request_bytes, max_attempts, max_time,
+                 " deadline=%gs" % deadline if deadline is not None else "",
+                 (" [--long]" if long_ok else "")
+                 + ("" if stream else " [--no-stream]")))
+        return _claude_attempts(base, exe, model, effort, prompt_path, tmp,
+                                env, latch, live, logline, log_path, max_time,
+                                deadline, deadline_ts, max_attempts)
+    finally:
+        log.close()
+
+
+def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
+                     live, logline, log_path, max_time, deadline, deadline_ts,
+                     max_attempts):
+    """The attempt loop: spawn, supervise against the cutoff, map, retry."""
+    raw_path, stderr_path = base + "-raw.jsonl", base + "-stderr.txt"
+    text_path = base + "-text.md"
+    last = ("timeout_budget", None, "no attempt made")
+    attempt = 0
+    for attempt in range(1, max_attempts + 1):
+        if latch.is_set():
+            return None
+        if deadline_ts is not None and time.monotonic() >= deadline_ts:
+            logline("deadline exhausted before attempt %d" % attempt)
+            last = ("timeout_budget", None,
+                    "DEADLINE=%gs exhausted after %d attempt(s)"
+                    % (deadline, attempt - 1))
+            attempt -= 1
+            break
+        logline("=== attempt %d %s ===" %
+                (attempt, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        attempt_start = time.monotonic()
+        cutoff, bound = attempt_start + max_time, "MAX_TIME=%gs" % max_time
+        if deadline_ts is not None and deadline_ts < cutoff:
+            cutoff, bound = deadline_ts, "DEADLINE=%gs" % deadline
+
+        # No pipes, so nothing can deadlock: the prompt file is stdin, and
+        # stdout/stderr go straight to files (truncated per attempt).
+        launch_error = None
+        files = []
+        try:
+            for path, mode in ((prompt_path, "rb"), (raw_path, "wb"),
+                               (stderr_path, "wb")):
+                files.append(open(path, mode))
+            if latch.is_set():
+                return None
+            live.proc = subprocess.Popen(
+                claude_argv(exe, model, effort), stdin=files[0],
+                stdout=files[1], stderr=files[2], cwd=tmp, env=env)
+        except OSError as e:
+            launch_error = "cannot run %s (%s)" % (
+                exe if len(files) == 3 else e.filename,
+                e.strerror or type(e).__name__)
+        finally:
+            for f in files:
+                f.close()  # the child holds its own copies
+        if launch_error is not None:
+            logline("launch: %s" % launch_error)
+            last = ("launch", None, launch_error)
+            break
+
+        proc, timed_out = live.proc, False
+        while True:
+            if latch.is_set():
+                return None
+            now = time.monotonic()
+            if now >= cutoff and proc.poll() is None:
+                timed_out = True
+                break
+            try:
+                proc.wait(timeout=min(CLAUDE_POLL, max(0.01, cutoff - now)))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if timed_out:
+            stop_child(live)
+            last = ("timeout_budget", None,
+                    "claude review exceeded %s" % bound)
+            logline("timeout_budget: %s — not retrying" % last[2])
+            break
+        live.proc = None
+        if proc.returncode:
+            logline("claude exited with exit code %d" % proc.returncode)
+
+        first, result = parse_claude_capture(raw_path)
+        mapped = map_claude_result(result)
+        if mapped[0] in ("completed", "partial"):
+            kind, text = mapped[0], mapped[1]
+            try:
+                with open(text_path, "w") as f:
+                    f.write(text)
+            except OSError as e:
+                return ("usage_error", "cannot write %s (%s)" % (text_path, e))
+            usage = result.get("usage")
+            usage = usage if isinstance(usage, dict) else {}
+            cost = result.get("total_cost_usd")
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+                cost = None
+            stop = result.get("stop_reason")
+            logline("usage: %s" % json.dumps(usage))
+            logline("%s attempt %d" % ("SUCCESS" if kind == "completed"
+                                       else "PARTIAL", attempt))
+            envelope = {"status": kind, "provider": CLAUDE, "model": model,
+                        "effective_model": _effective_model(first),
+                        "http_status": None, "attempts": attempt,
+                        "usage": usage, "cost_usd_equivalent": cost,
+                        "text_path": text_path, "chars": len(text),
+                        "raw_path": raw_path, "log_path": log_path}
+            if isinstance(stop, str) and stop:
+                envelope["finish_reason"] = stop
+            if kind == "partial":
+                envelope["detail"] = cap_detail("max_tokens")
+            return ("envelope", envelope, 3 if kind == "partial" else 0)
+        if mapped[0] == "no_result":
+            last = ("bad_response", None, _stderr_tail(stderr_path)
+                    or "claude exited with code %d and wrote no result event"
+                    % proc.returncode)
+        else:
+            last = mapped[1:]
+        error_class, status, detail = last
+        logline("%s: %s" % (error_class, detail))
+        if not claude_retryable(error_class, status):
+            logline("deterministic %s — not retrying" % error_class)
+            break
+        if attempt < max_attempts and not claude_backoff(
+                attempt, logline, deadline_ts, latch):
+            break
+
+    error_class, status, detail = last
+    logline("FAILED after %d attempt(s): %s" % (attempt, error_class))
+    sys.stderr.write("run-request.py: FAILED (%s) — see %s\n"
+                     % (error_class, log_path))
+    failed = {"status": "failed", "provider": CLAUDE, "model": model,
+              "error_class": error_class, "http_status": status,
+              "attempts": attempt, "detail": detail, "log_path": log_path}
+    if os.path.exists(raw_path):
+        failed["raw_path"] = raw_path
+    return ("envelope", failed, 1)
 
 
 def run_claude(base, exe, model, effort, prompt_path, body, request_bytes,
@@ -1225,7 +1543,8 @@ def run_claude(base, exe, model, effort, prompt_path, body, request_bytes,
         try:
             tmp = tempfile.mkdtemp(prefix="second-opinion-claude-")
             outcome = _claude_body(base, exe, model, effort, prompt_path, body,
-                                   tmp, latch, live)
+                                   tmp, latch, live, request_bytes, long_ok,
+                                   stream, max_time, deadline, max_attempts)
         finally:
             stop_child(live)
             if tmp is not None:
@@ -1449,7 +1768,9 @@ def main():
     # Clear outputs from any previous run at this base. Otherwise a failed rerun
     # leaves the PRIOR run's -text.md on disk, and a caller that reads the path
     # without checking the envelope gets a stale review it believes is fresh.
-    for stale in (text_path, raw_path):
+    # Both transports' outputs, so a base reused across an HTTP and a claude
+    # run leaves nothing stale either way.
+    for stale in (base + suffix for suffix in CLAUDE_STALE):
         try:
             os.remove(stale)
         except OSError:
