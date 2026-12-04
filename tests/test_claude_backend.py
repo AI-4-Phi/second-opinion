@@ -72,6 +72,16 @@ class _ClaudeFixture(_BuildFixture):
     def auth_calls(self):
         return [c for c in self.calls() if c["argv"][:2] == ["auth", "status"]]
 
+    def wait_for_auth_calls(self, n=1, timeout=5):
+        """The auth calls once at least `n` are logged, polling up to
+        `timeout` s: a fake stopped mid-run may still be flushing."""
+        cutoff = time.monotonic() + timeout
+        while True:
+            calls = self.auth_calls()
+            if len(calls) >= n or time.monotonic() >= cutoff:
+                return calls
+            time.sleep(0.05)
+
     def run_io(self, argv, env=None):
         """run_main_io with the fake's bin dir first on PATH. RUNNER_ENV keys
         go through run_main_io's env= (it scrubs them first and restores
@@ -263,7 +273,7 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         self.assertTrue(envelope["detail"].startswith(
             "could not check the claude login"), envelope["detail"])
         self.assertNotIn("SENTINEL-PROFILE", envelope["detail"])
-        self.assertEqual(len(self.auth_calls()), 1)
+        self.assertEqual(len(self.wait_for_auth_calls()), 1)
 
     def test_non_json(self):
         self.assert_could_not_check({"auth_raw": "garbage SENTINEL-PROFILE"})
@@ -278,11 +288,14 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
     def test_timeout(self):
         self.install_fake({"auth_sleep": 30})
         started = time.monotonic()
-        with mock.patch.object(mod, "CLAUDE_AUTH_TIMEOUT", 1):
+        # 2 s: long enough for the fake (sh -> python) to start and log its
+        # call under full-suite load, short enough to stay well under 5 s.
+        with mock.patch.object(mod, "CLAUDE_AUTH_TIMEOUT", 2):
             envelope, code = self.run_runner(self.argv)
         self.assertLess(time.monotonic() - started, 5)
         self.assert_usage(envelope, code, "could not check the claude login")
-        (call,) = self.auth_calls()
+        self.assertIn("did not answer within 2s", envelope["detail"])
+        (call,) = self.wait_for_auth_calls()
         with self.assertRaises(OSError):
             os.kill(call["pid"], 0)
 
@@ -295,7 +308,7 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
     def test_request_written_after_preflight(self):
         self.install_fake()
         self.run_runner(self.argv)
-        self.assertEqual(len(self.auth_calls()), 1)
+        self.assertEqual(len(self.wait_for_auth_calls()), 1)
         with open(self.base + "-request.json") as f:
             request = json.load(f)
         self.assertEqual(request["model"], "claude-opus-5-5")
@@ -305,7 +318,7 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
 
     def test_temp_dir_removed_on_refusal(self):
         self.refused({"auth": {"loggedIn": False}})
-        (call,) = self.auth_calls()
+        (call,) = self.wait_for_auth_calls()
         self.assertIn("second-opinion-claude-", call["cwd"])
         self.assertFalse(os.path.exists(call["cwd"]))
 
@@ -317,14 +330,14 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         envelope = json.loads(proc.stdout)
         self.assertEqual(envelope["status"], "usage_error")
         self.assertNotIn("SENTINEL-OUT", proc.stdout)
-        self.assertEqual(len(self.auth_calls()), 1)
+        self.assertEqual(len(self.wait_for_auth_calls()), 1)
 
     def test_forbidden_env_never_reaches_child(self):
         self.install_fake({"auth": {"loggedIn": False}})
         proc = self.run_subprocess(self.argv, env={
             "ANTHROPIC_API_KEY": "sk-x", "ANTHROPIC_BASE_URL": "http://evil"})
         self.assertEqual(proc.returncode, 2, proc.stderr)
-        (call,) = self.auth_calls()
+        (call,) = self.wait_for_auth_calls()
         self.assertNotIn("ANTHROPIC_API_KEY", call["env"])
         self.assertNotIn("ANTHROPIC_BASE_URL", call["env"])
 
@@ -334,7 +347,7 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         rel = os.path.relpath(bindir)
         envelope, code = self.run_runner(self.argv, {"PATH": rel})
         self.assert_usage(envelope, code, "claude auth login")
-        self.assertEqual(len(self.auth_calls()), 1)
+        self.assertEqual(len(self.wait_for_auth_calls()), 1)
 
     def test_handlers_restored(self):
         before_term = signal.getsignal(signal.SIGTERM)
