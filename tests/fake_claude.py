@@ -10,7 +10,8 @@ Scenario keys (all optional):
                 {"loggedIn": true, "authMethod": "claude.ai"}),
                 auth_exit (default 0).
   -p            per_call (list: entry n is the scenario of the n-th -p call,
-                0-based, auth calls not counted; else the top level),
+                0-based by a counter file next to the log, auth calls not
+                counted; else the top level),
                 pidfile (pid appended), lines (dicts are json-dumped, strings
                 written as-is; default: clean init, one success result),
                 write_before_read (thinking_tokens lines between lines[0] and
@@ -62,18 +63,18 @@ def _log(path, stdin_len):
         f.flush()
 
 
-def _prior_p_calls(path):
-    """Distinct pids of earlier -p invocations in the log."""
-    pids = set()
+def _next_p_call(path):
+    """0-based sequence number of this -p invocation, from a counter file
+    next to the log (pids can repeat; a counter cannot)."""
+    counter = path + ".pseq"
     try:
-        with open(path) as f:
-            for line in f:
-                rec = json.loads(line)
-                if "-p" in rec["argv"] and rec["pid"] != os.getpid():
-                    pids.add(rec["pid"])
-    except OSError:
-        pass
-    return len(pids)
+        with open(counter) as f:
+            n = int(f.read() or 0)
+    except (OSError, ValueError):
+        n = 0
+    with open(counter, "w") as f:
+        f.write(str(n + 1))
+    return n
 
 
 def _out(line):
@@ -108,7 +109,7 @@ def main():
         sys.stderr.write("fake_claude: unsupported invocation %r" % argv)
         sys.exit(64)
 
-    n = _prior_p_calls(log_path)
+    n = _next_p_call(log_path)
     _log(log_path, None)
     per_call = top.get("per_call") or []
     sc = per_call[n] if n < len(per_call) else top
@@ -124,6 +125,7 @@ def main():
     for i in range(sc.get("write_before_read", 0)):
         _out({"type": "system", "subtype": "thinking_tokens", "tokens": i + 1})
     stdin_len = len(sys.stdin.buffer.read())
+    _log(log_path, stdin_len)  # a child stopped before exit still shows it
     for line in lines[1:]:
         _out(line)
     if sc.get("stderr"):

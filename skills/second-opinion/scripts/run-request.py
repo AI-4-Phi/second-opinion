@@ -188,7 +188,9 @@ import re
 import shutil
 import signal
 import ssl
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -1025,11 +1027,226 @@ def backoff(attempt, retry_after, logline, deadline_ts):
     return True
 
 
+# --- claude backend --------------------------------------------------------
+# Tunables are read at call time (never as default-argument values), so tests
+# can patch them on the module.
+CLAUDE_AUTH_TIMEOUT = 20          # s, for `claude auth status`
+CLAUDE_POLL = 0.5                 # s, supervision step for every child wait
+CLAUDE_STOP_GRACE = 5             # s between SIGTERM and SIGKILL
+CLAUDE_LINE_MAX = 16 * 1024 * 1024
+
+# The child env is an allowlist: it routes traffic (proxies, CAs) and finds the
+# profile, but never carries anything that changes who is billed — every
+# *_API_KEY, ANTHROPIC_* and CLAUDE_CODE_USE_* is dropped by omission.
+CLAUDE_ENV_ALLOW = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TERM",
+                    "TMPDIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                    "NO_PROXY", "http_proxy", "https_proxy", "all_proxy",
+                    "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+                    "SSL_CERT_DIR", "CLAUDE_CONFIG_DIR")
+CLAUDE_ENV_ADD = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+                  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
+
+def claude_child_env(environ):
+    """The env every claude child runs with (auth status and -p alike)."""
+    env = {k: environ[k] for k in CLAUDE_ENV_ALLOW if k in environ}
+    env.update((k, v) for k, v in environ.items() if k.startswith("LC_"))
+    # The child runs in the temp dir, so a relative profile path would point
+    # somewhere else there; an empty one would mean "the temp dir".
+    if env.get("CLAUDE_CONFIG_DIR"):
+        env["CLAUDE_CONFIG_DIR"] = os.path.abspath(env["CLAUDE_CONFIG_DIR"])
+    else:
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    env.update(CLAUDE_ENV_ADD)
+    return env
+
+
+def claude_argv(exe, model, effort):
+    """The review child's argv: no tools, no session file, no settings, MCP
+    servers or slash commands; the runner's system prompt is appended to the
+    harness prompt."""
+    return [exe, "-p", "--model", model, "--effort", effort,
+            "--tools", "", "--no-session-persistence",
+            "--output-format", "stream-json", "--verbose",
+            "--append-system-prompt", SYSTEM_PROMPT,
+            "--strict-mcp-config", "--setting-sources", "",
+            "--disable-slash-commands"]
+
+
+class _Latch:
+    """Set by the claude path's SIGTERM/SIGINT handlers; polled, never raised."""
+
+    def __init__(self):
+        self._set = False
+
+    def set(self):
+        self._set = True
+
+    def is_set(self):
+        return self._set
+
+
+def install_claude_latch():
+    """Install latch-only SIGTERM/SIGINT handlers. Returns (latch, previous
+    handlers) for restore_handlers()."""
+    latch = _Latch()
+    prev = {}
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            prev[sig] = signal.signal(sig, lambda *_: latch.set())
+        except (OSError, ValueError):
+            pass  # not the main thread: no handler, the latch just never sets
+    return latch, prev
+
+
+def restore_handlers(prev):
+    for sig, handler in prev.items():
+        if handler is None:  # installed outside Python: nothing to put back
+            continue
+        try:
+            signal.signal(sig, handler)
+        except (OSError, ValueError, TypeError):
+            pass
+
+
+class _Live:
+    """The one claude child currently running (auth or review), if any, and
+    the pid file this run wrote, if any: run_claude's finally owns both."""
+
+    def __init__(self):
+        self.proc = None
+        self.pid_path = None
+
+
+def stop_child(live):
+    """SIGTERM, wait CLAUDE_STOP_GRACE, SIGKILL, reap. No-op when idle."""
+    proc, live.proc = live.proc, None
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(CLAUDE_STOP_GRACE)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    except OSError:
+        pass
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def claude_preflight(exe, env, cwd, latch, live):
+    """Check that the profile is logged in on a subscription. None = OK (or
+    the latch was set: the caller checks it); else the usage_error detail.
+    Captures the child's stdout and stderr — the runner's stdout is the
+    envelope's — and never quotes them: only loggedIn and authMethod are read."""
+    fail = "could not check the claude login: "
+    if latch.is_set():
+        return None
+    try:
+        proc = subprocess.Popen([exe, "auth", "status"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=cwd, env=env)
+    except OSError as e:
+        return fail + "cannot run %s (%s)" % (exe, e.strerror or type(e).__name__)
+    live.proc = proc
+    started = time.monotonic()
+    while True:
+        if latch.is_set():
+            stop_child(live)
+            return None
+        try:
+            out, _err = proc.communicate(timeout=CLAUDE_POLL)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() - started >= CLAUDE_AUTH_TIMEOUT:
+                stop_child(live)
+                return fail + ("`claude auth status` did not answer within %gs"
+                               % CLAUDE_AUTH_TIMEOUT)
+    live.proc = None
+    if latch.is_set():
+        return None
+    if proc.returncode != 0:
+        return fail + "`claude auth status` exited with status %d" % proc.returncode
+    try:
+        status = json.loads(out)
+    except ValueError:
+        return fail + "`claude auth status` printed no JSON"
+    if not isinstance(status, dict):
+        return fail + "`claude auth status` printed JSON that is not an object"
+    method = status.get("authMethod")
+    if status.get("loggedIn") is True and method == "claude.ai":
+        return None
+    shown = ("missing" if method is None
+             else method if isinstance(method, str) else json.dumps(method))
+    return ("claude is not logged in with a subscription in this profile "
+            "(authMethod=%s); run `claude auth login` there. Nothing was sent."
+            % shown[:64])
+
+
+def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live):
+    """Everything between the temp dir and the envelope. Returns an outcome:
+    ("usage_error", detail) | ("envelope", envelope_dict, exit_code); on the
+    latch the returned value is ignored."""
+    refused = claude_preflight(exe, claude_child_env(os.environ), tmp, latch,
+                               live)
+    if refused is not None:
+        return ("usage_error", refused)
+    if latch.is_set():
+        return None
+    try:
+        with open(base + "-request.json", "wb") as f:
+            f.write(body)
+    except OSError as e:
+        return ("usage_error", "cannot write %s (%s)"
+                % (base + "-request.json", e))
+    return ("usage_error", "claude backend not implemented")
+
+
 def run_claude(base, exe, model, effort, prompt_path, body, request_bytes,
                long_ok, stream, max_time, deadline, max_attempts):
     """Run one review through the Claude Code CLI and emit its envelope.
-    Never returns. `body` is the serialized logical request."""
-    usage_error("claude backend not implemented")
+    Never returns. `body` is the serialized logical request.
+
+    The resource owner: whatever happens, the running child is stopped and the
+    temp dir (and this run's pid file) removed before anything is emitted. On
+    SIGTERM/SIGINT (the latch) it exits 143 with no envelope."""
+    latch, prev = install_claude_latch()
+    live = _Live()
+    tmp = None
+    outcome = None
+    try:
+        try:
+            tmp = tempfile.mkdtemp(prefix="second-opinion-claude-")
+            outcome = _claude_body(base, exe, model, effort, prompt_path, body,
+                                   tmp, latch, live)
+        finally:
+            stop_child(live)
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
+            if live.pid_path is not None:
+                try:
+                    os.remove(live.pid_path)
+                except OSError:
+                    pass
+    except BaseException:
+        restore_handlers(prev)
+        raise
+    if latch.is_set():
+        restore_handlers(prev)
+        raise SystemExit(143)
+    try:
+        if outcome[0] == "usage_error":
+            usage_error(outcome[1])
+        emit(outcome[1], outcome[2])
+    finally:
+        restore_handlers(prev)
 
 
 def main():
