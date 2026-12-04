@@ -728,6 +728,16 @@ class ClaudeIsolationTests(_ClaudeRunFixture, unittest.TestCase):
                                                    for i in range(500)]))
         self.assertLess(len(offenses[0]), 300)
 
+    def test_check_init_deep_nesting_never_raises(self):
+        deep = "[" * 120000 + "]" * 120000
+        for field in ("tools", "apiKeySource"):
+            init = json.dumps(leaky_init(**{field: "DEEP"}))
+            raw = init.replace('"DEEP"', deep).encode()
+            is_init, offenses = mod.check_init(raw)
+            self.assertTrue(is_init, field)
+            self.assertEqual(len(offenses), 1, offenses)
+            self.assertTrue(offenses[0].startswith(field), offenses)
+
     def test_check_init_not_init(self):
         self.assertEqual(self.check(success_result()), (False, []))
         for raw in (b"\xff\xfe garbage", b"[1]", b"", b"[" * 100000):

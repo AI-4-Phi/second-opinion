@@ -1353,7 +1353,11 @@ def check_init(raw_first_line):
         return (False, [])
 
     def shown(field, value):
-        return "%s=%s" % (field, json.dumps(value)[:200])
+        # loads accepts nesting that dumps cannot re-serialise from here
+        try:
+            return "%s=%s" % (field, json.dumps(value)[:200])
+        except (RecursionError, ValueError, TypeError):
+            return "%s=<unprintable>" % field
 
     missing = object()
     offenses = []
