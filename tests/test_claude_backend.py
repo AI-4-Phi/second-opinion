@@ -135,8 +135,11 @@ class _ClaudeFixture(_BuildFixture):
         # Only subprocess runners: an in-process run's fakes share the test
         # process's group (killpg there would kill the test runner), and the
         # runner's own finally stops them.
+        # A runner that has already exited stopped its own fakes; killing
+        # its group then could hit a reused process-group id.
         for proc in self.spawned:
-            self._killpg(proc)
+            if proc.poll() is None:
+                self._killpg(proc)
             proc.communicate()
 
 
