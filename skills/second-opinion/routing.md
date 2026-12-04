@@ -48,7 +48,7 @@ another backend.
 | Cheap feedback | OpenAI (its default `gpt-6-luna`), DeepSeek, MiniMax, or xAI. xAI's default `grok-4.3` is cheap and fast, but check what it reports: in testing it asserted bugs that were not there. Kimi is not a cheap check |
 | File-heavy or long documents | Any default (each takes ~1M tokens; past a threshold the price rises: xAI past 200k, and OpenAI's GPT-6 models bill 2x input and 1.5x output past 272k) |
 | Another independent opinion | Any unused family — different family, different blind spots |
-| Another independent opinion at no API cost | Claude (`claude`, on the user's subscription; runner default `claude-opus-5-5` at `high`). It reviewed well in testing but missed a design gap the OpenAI in-depth model caught (skill README, Measured reviews): an addition to the cross-family reviews, never one of them |
+| Another independent opinion at no API cost | Claude (`claude`, on the user's subscription; runner default `claude-opus-5-5` at `high`). It reviewed well in testing but usually missed a design gap the OpenAI in-depth model caught (skill README, Measured reviews): an addition to the cross-family reviews, never one of them |
 | No OpenAI/Kimi credits | Gemini (free tier) or DeepSeek (near-free) |
 
 Apply the table in this order. (1) A provider or model the user names wins;

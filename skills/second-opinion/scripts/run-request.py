@@ -1601,7 +1601,18 @@ def _claude_attempts(base, exe, model, effort, stdin_path, tmp, env, latch,
         # No pipes, so nothing can deadlock: the prompt snapshot is stdin,
         # and stdout/stderr go straight to files (truncated per attempt).
         argv = claude_argv(exe, model, effort)
-        launch_error, too_late = None, False
+        # The last cutoff check before the spawn, and before the capture
+        # files are truncated, so a skipped attempt keeps the last capture.
+        if time.monotonic() >= cutoff:
+            logline("cutoff passed before the spawn of attempt %d" % attempt)
+            if deadline_ts is not None and time.monotonic() >= deadline_ts:
+                last = _deadline_exhausted(last, attempt, deadline)
+            else:
+                last = ("timeout_budget", None,
+                        "claude review exceeded %s before it started" % bound)
+            attempt -= 1
+            break
+        launch_error = None
         files = []
         try:
             for path, mode in ((stdin_path, "rb"), (raw_path, "wb"),
@@ -1609,12 +1620,9 @@ def _claude_attempts(base, exe, model, effort, stdin_path, tmp, env, latch,
                 files.append(open(path, mode))
             if latch.is_set():
                 return None
-            # The last check before the spawn: no child starts past a cutoff.
-            too_late = time.monotonic() >= cutoff
-            if not too_late:
-                live.proc = subprocess.Popen(
-                    argv, stdin=files[0], stdout=files[1], stderr=files[2],
-                    cwd=tmp, env=env)
+            live.proc = subprocess.Popen(
+                argv, stdin=files[0], stdout=files[1], stderr=files[2],
+                cwd=tmp, env=env)
             if latch.is_set():  # a signal during the spawn: the caller's
                 return None     # finally stops the child just created
         except OSError as e:
@@ -1627,15 +1635,6 @@ def _claude_attempts(base, exe, model, effort, stdin_path, tmp, env, latch,
         if launch_error is not None:
             logline("launch: %s" % launch_error)
             last = ("launch", None, launch_error)
-            break
-        if too_late:
-            logline("cutoff passed before the spawn of attempt %d" % attempt)
-            if deadline_ts is not None and time.monotonic() >= deadline_ts:
-                last = _deadline_exhausted(last, attempt, deadline)
-            else:
-                last = ("timeout_budget", None,
-                        "claude review exceeded %s before it started" % bound)
-            attempt -= 1
             break
 
         # The isolation check runs as soon as the first line is complete, so

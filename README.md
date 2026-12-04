@@ -88,7 +88,7 @@ large diff (about 32k tokens):
 | xAI | `grok-4.3` | $0.03–0.05 | 1–1.5 min | Cheap and fast, but check its findings |
 | Claude | `claude-opus-5-5` | no API cost on a subscription | 2 min | Another opinion, not another family's |
 
-Claude reviews well, but in testing it missed a design gap that
+Claude reviews well, but in testing it usually missed a design gap that
 `gpt-6.2-sol` caught, so it adds to the outside reviews and replaces none
 of them.
 
