@@ -9,19 +9,17 @@
   `claude-opus-5-5` at `high`; `SECOND_OPINION_CLAUDE_MODEL` overrides it.
   Build mode only.
 - **It is an extra opinion, never the cross-family one.** In a blind
-  bake-off on the planted-bug diff (2026-12-04, three runs each), Opus 5.5
-  at `high` found 9 of 9 planted bugs and the real bug 3 of 3, with 10–11
-  other valid findings a run, no false claims, about 2 minutes. Given the
-  full project context, it found about half as many. It found the design
-  gap that `gpt-6.2-sol` finds every time in 1 of 6 runs, so routing lists
-  it as "another independent opinion at no API cost" and never counts it
-  as a second in-depth opinion. `claude-fable-5-2` matched it on the real
-  bug in about 3 minutes; `xhigh` took about 5 minutes for no gain.
+  bake-off on the planted-bug diff (2026-12-04; figures in the skill
+  README's Measured reviews), Opus 5.5 at `high` reviewed well but mostly
+  missed the design gap that `gpt-6.2-sol` finds every time, so routing
+  lists it as "another independent opinion at no API cost" and never
+  counts it as a second in-depth opinion.
 - **Safeguards:** the runner checks `claude auth status` first and refuses
   (`usage_error`, nothing sent) unless the profile has a subscription
-  login. It checks the CLI's `init` event and fails the run `isolation` if
-  a tool, MCP server, skill, slash command, non-built-in plugin or API key
-  shows up. Two attempts by default; a 429 is treated as the usage limit
+  login on Anthropic itself (`apiProvider` `firstParty`). It checks the
+  CLI's `init` event and fails the run `isolation` if a tool, MCP server,
+  skill, slash command, non-built-in plugin, API key, output style or a
+  non-Anthropic backend shows up. Two attempts by default; a 429 is treated as the usage limit
   and never retried. New error classes `isolation` and `launch`; the
   envelope adds `effective_model`, `cost_usd_equivalent` and `raw_path`.
 - **No regex redaction for Claude:** the prompt file goes to the CLI

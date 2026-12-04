@@ -46,8 +46,10 @@ wrong model id. Details: [api-reference.md](api-reference.md).
 
 Prices are first-party list prices in US dollars per million tokens,
 uncached input / output, read 2026-12-01. Check the provider's page before
-you rely on one. Every model below answered a live request through the
-runner on 2026-12-01. "(default)" marks each provider's default.
+you rely on one. Every API model below answered a live request through
+the runner on 2026-12-01; the Claude rows have their own stamp, verified
+2026-12-04 through the Claude Code CLI as the runner runs it. "(default)"
+marks each provider's default.
 
 | Backend | Model | Best for | $/M in / out | Notes |
 |---------|-------|----------|--------------|-------|
@@ -63,7 +65,7 @@ runner on 2026-12-01. "(default)" marks each provider's default.
 | Gemini | `gemini-4-hydrogen` (default) | Fast review, second pick | $1.50 / $7.50 | 1M ctx; free tier per Google's pricing page |
 | Gemini | `gemini-4-neon` | In-depth Gemini review | $3.00 / $15.00 | 1M ctx; paid keys only |
 | Claude | `claude-opus-5-5` (default) | Another opinion at no API cost; never the cross-family one | none: runs on a Claude subscription and counts against its usage limit | the main session's own family (Measured reviews) |
-| Claude | `claude-fable-5-2` | Alternative to the default | none, as above | about 3 min a review; not measured on documents |
+| Claude | `claude-fable-5-2` | Alternative to the default | none, as above | slower than the default (Measured reviews); not measured on documents |
 
 Kimi has the highest per-token price of the defaults. For a quick or cheap
 check, use OpenAI's, DeepSeek's, MiniMax's or xAI's default.

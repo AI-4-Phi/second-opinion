@@ -342,11 +342,11 @@ public role).
 ### Error classes
 
 Deterministic — failed fast, never retried: `bad_request`, `auth`, `not_found`,
-`client_error`, `timeout_budget`, `output_cap`, `internal`, and for `claude`
-only `isolation` and `launch`.
+`client_error`, `timeout_budget`, `output_cap`, `internal`, `isolation` and
+`launch` (the last two `claude` only).
 Transient — retried up to `ATTEMPTS` times: `rate_limit`, `server_error`,
-`network`, `timeout`, `empty`, `bad_response`. For `claude`, `rate_limit` and
-every 4xx status are final too (see "Claude backend").
+`network`, `timeout`, `empty`, `bad_response`. `claude` retries fewer: its
+final classes are listed under "Claude backend".
 
 | Class | Backend | Meaning |
 |---|---|---|
@@ -699,9 +699,12 @@ for the HTTP backends, so the gate applies unchanged: `high` or a body of
 **Preflight.** Before anything is sent, the runner resolves `claude` on
 `PATH` to an absolute path (missing: `usage_error`) and runs
 `claude auth status` in the run's temp dir, bounded by 20 s. It reads only
-`loggedIn` and `authMethod` from the JSON and logs nothing else from it. It
-requires `loggedIn: true` and `authMethod: "claude.ai"`: a billing check
-(subscription, not an API key), not an account choice. `"claude.ai"` is
+`loggedIn`, `authMethod` and `apiProvider` from the JSON and logs nothing
+else from it. It requires `loggedIn: true` and `authMethod: "claude.ai"`: a
+billing check (subscription, not an API key), not an account choice. When
+`apiProvider` is present it must be `"firstParty"` (what the checked login
+reported, verified 2026-12); any other value is a `usage_error` that names
+it. `"claude.ai"` is
 what a subscription login reported in the one login checked (an enterprise
 plan); other plans are assumed to report the same. A signed-out profile
 makes `claude auth status` exit 1 while still printing `loggedIn: false`
@@ -715,17 +718,21 @@ was sent. `DEADLINE` starts after the preflight.
 alike: `HOME USER LOGNAME PATH SHELL TERM TMPDIR LANG`, every `LC_*`, the
 proxy and CA settings (`HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY` in both
 cases, `NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR`: they route traffic,
-they do not change who is billed) and `CLAUDE_CONFIG_DIR`, made absolute
-(empty: dropped). Added: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
+they do not change who is billed) and `CLAUDE_CONFIG_DIR` (a relative
+path made absolute, an absolute one passed byte for byte; empty: dropped). Added: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. Everything else is dropped, including
 every `*_API_KEY`, every `ANTHROPIC_*` (an API key, auth token or base URL)
 and `CLAUDE_CODE_USE_*`, so a review can only run on the subscription
 login, never through a gateway or a cloud provider.
 
 **Invocation.** In a fresh empty temp dir, removed when the run ends, with
-the prompt file on stdin unchanged (no system+user wrapping), stdout to
+the prompt on stdin unchanged (no system+user wrapping), stdout to
 `<base>-raw.jsonl` and stderr to `<base>-stderr.txt`, both truncated per
-attempt:
+attempt. Stdin is a copy of the prompt, taken once per run inside the temp
+dir: every attempt sends the same bytes, even if the prompt file changes or
+goes away meanwhile. Before the login check the runner removes a previous
+run's `-text.md`, `-raw.json`, `-raw.jsonl` and `-stderr.txt` at the base,
+so a refused or cancelled run leaves no earlier review behind:
 
     claude -p --model <model> --effort <effort> --tools "" --no-session-persistence
       --output-format stream-json --verbose --append-system-prompt <system string>
@@ -738,14 +745,20 @@ logins only. The child runs in the runner's process group, so a group kill
 stops both. `-raw.jsonl` grows during a run (the CLI streams progress
 events while the model thinks); `-text.md` is written once, at the end.
 `--no-stream` is accepted, logged and has no effect. `MAX_TIME` is a wall
-limit on each attempt, not an idle timeout.
+limit on each attempt, not an idle timeout. No attempt starts once its
+cutoff (`MAX_TIME` or `DEADLINE`) has passed, and every wait (backoff,
+supervision, the stop grace) is bounded by the time `DEADLINE` leaves.
 
-**Isolation check.** The capture's first line should be the CLI's `init`
-event. As soon as it is complete, and again when the child exits, the
-runner checks that `tools`, `mcp_servers`, `skills` and `slash_commands`
-are empty lists, that every plugin's `source` ends in `@builtin` (2.1.337
-reports six built-in plugins), and that `apiKeySource` is `"none"`. A
-missing or wrong-typed field counts as an offense. Any offense stops the
+**Isolation check.** The capture's first line must be the CLI's `init`
+event (verified 2026-12): a CLI upgrade that writes anything before it
+makes every successful review fail `isolation`. As soon as that line is
+complete, and again when the child exits, the runner checks that `tools`,
+`mcp_servers`, `skills` and `slash_commands` are empty lists, that every
+plugin's `source` ends in `@builtin` (2.1.337 reports six built-in
+plugins), that `apiKeySource` is `"none"`, that `output_style` is
+`"default"`, and that `served_by_anthropic`, when present, is not `false`.
+A missing or wrong-typed field counts as an offense (`served_by_anthropic`
+may be missing). Any offense stops the
 child and fails the run `isolation`, whatever the result later says. A
 first line that is not an `init` event is logged; then a successful review
 is refused (`isolation`, "isolation unverified"), while an error result
@@ -766,7 +779,8 @@ skipped):
 | `is_error: false`, no text | `output_cap` with `max_tokens`, else `empty` |
 | `is_error: true` with `api_error_status` | the HTTP classification of that status (404 → `not_found`); detail = the first 300 characters of `result` |
 | `is_error: true` without a status | `bad_response` |
-| `is_error` not a boolean, or `result` not a string | `bad_response` ("malformed result event") |
+| `is_error: true`, status 429, `result` not a string | `rate_limit`, detail "HTTP 429 (no message)" |
+| `is_error` not a boolean, or `result` not a string (but for the 429 above) | `bad_response` ("malformed result event") |
 | no `result` event | `bad_response`, detail = the end of `-stderr.txt` |
 | the attempt reaches `MAX_TIME` or `DEADLINE` | child stopped, `timeout_budget` |
 
@@ -775,8 +789,9 @@ with `is_error: true`, `api_error_status: 404` (an integer),
 `terminal_reason: "api_error"` and exit 1 (verified 2026-12, kept as a test
 fixture). Final, never retried: `rate_limit` (every 429 is treated as a
 subscription usage limit, which lasts hours), any other 4xx, `launch`,
-`timeout_budget`, `output_cap`, `isolation`. Retried, with the shared
-backoff: `server_error`, `empty`, `bad_response`. Not yet seen from the real
+`timeout_budget`, `output_cap`, `isolation`. Retried, on the same
+attempt×15 s schedule as HTTP, without Retry-After: `server_error`,
+`empty`, `bad_response`. Not yet seen from the real
 CLI, so mapped on assumption: how a usage limit surfaces, and the
 `stop_reason` of an output cap (`max_tokens` assumed).
 
@@ -784,7 +799,8 @@ CLI, so mapped on assumption: how a usage limit surfaces, and the
 (`"claude"`), `model` (as requested), `effective_model` (the `init` event's
 `model`, or `null`), `http_status` (`null`), `attempts`, `usage` (the
 `result` event's), `cost_usd_equivalent` (the CLI's `total_cost_usd`: what
-the run would cost at API prices, not a charge; `null` when absent),
+the run would cost at API prices, not a charge; `null` when absent; a
+non-finite number in it or in `usage` counts as absent),
 `text_path`, `chars`, `raw_path` (the `-raw.jsonl` capture), `log_path`,
 `finish_reason` (the `result` event's `stop_reason`, as sent, when present),
 and `detail` on `partial`. `failed`: `status`, `provider`, `model`,
@@ -806,6 +822,9 @@ reader rule, "Envelope, gate, and orphan cleanup").
 
 **Cancellation.** `kill "$(cat <output-base>-pid.txt)"` (SIGTERM) or SIGINT
 stops the child (SIGTERM, then SIGKILL after 5 s), removes the temp dir and
-the pid file, and exits 143 with no envelope. A SIGKILL to the runner alone
-cannot do that: the child finishes its current review (minutes) and the
-temp dir (`second-opinion-claude-*` under `TMPDIR`) is left behind.
+the pid file, and exits 143 with no envelope. Stopping reaches the direct
+child only; the CLI was verified 2026-12-04 to start no children of its
+own. A SIGKILL to the runner alone cannot do any of that: the child
+finishes its current review (minutes), and the temp dir
+(`second-opinion-claude-*` under `TMPDIR`) and the pid file are left
+behind.

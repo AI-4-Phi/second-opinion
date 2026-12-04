@@ -101,8 +101,9 @@ these parts, in this order, and nothing else:
 4. **Wait for each task's exit notification**; do not poll. The base's
    `-envelope.json` is the outcome: read its `status` first. The review is the
    base's `-text.md`. A `-log.txt`, a `-pid.txt` and an empty `-text.md`
-   (for `claude`, a growing `-raw.jsonl`) appear at launch; none of them is
-   an outcome.
+   appear at launch; none of them is an outcome. For `claude`, a growing
+   `-raw.jsonl` appears instead of the empty `-text.md`, which is written
+   only when the run ends.
 
 ## Choosing providers and flags
 

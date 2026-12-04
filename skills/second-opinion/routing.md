@@ -14,7 +14,7 @@ it picks a backend, and `/second-opinion:direct` reads it in the main session.
 | xAI | `XAI_API_KEY` | `grok-4.7` (listed, not recommended: the slowest review tested, and at $0.34 among the priciest) |
 | z.AI | `ZAI_API_KEY` | `glm-5.3-flash` (listed, not recommended: in testing it judged a planted bug's code correct). A `/models` listing isn't access ([api-reference.md](api-reference.md)) |
 | MiniMax | `MINIMAX_API_KEY` | (none) |
-| Claude | the `claude` CLI on `PATH`, logged in with a Claude subscription (`claude auth login`); no API key, and an API-key login is refused | `claude-fable-5-2`: found the real bug as often as the default at `high`, in about 3 minutes against 2; not measured on documents (verified 2026-12) |
+| Claude | the `claude` CLI on `PATH`, logged in with a Claude subscription (`claude auth login`); no API key, and an API-key login is refused | `claude-fable-5-2`: as good as the default on the planted-bug diff, but slower (skill README, Measured reviews); not measured on documents |
 
 Per-provider **default models live in the runner**
 (`scripts/run-request.py`, `DEFAULT_MODELS`, verified 2026-12) and are
@@ -48,7 +48,7 @@ another backend.
 | Cheap feedback | OpenAI (its default `gpt-6-luna`), DeepSeek, MiniMax, or xAI. xAI's default `grok-4.3` is cheap and fast, but check what it reports: in testing it asserted bugs that were not there. Kimi is not a cheap check |
 | File-heavy or long documents | Any default (each takes ~1M tokens; past a threshold the price rises: xAI past 200k, and OpenAI's GPT-6 models bill 2x input and 1.5x output past 272k) |
 | Another independent opinion | Any unused family — different family, different blind spots |
-| Another independent opinion at no API cost | Claude (`claude`, on the user's subscription; runner default `claude-opus-5-5` at `high`, about 2 minutes). In the 2026-12-04 bake-off it found every planted bug and the real bug with no false claims, but found a design gap once in six runs where the OpenAI in-depth model found it every time: an addition to the cross-family reviews, never one of them |
+| Another independent opinion at no API cost | Claude (`claude`, on the user's subscription; runner default `claude-opus-5-5` at `high`). It reviewed well in testing but missed a design gap the OpenAI in-depth model caught (skill README, Measured reviews): an addition to the cross-family reviews, never one of them |
 | No OpenAI/Kimi credits | Gemini (free tier) or DeepSeek (near-free) |
 
 Apply the table in this order. (1) A provider or model the user names wins;
@@ -84,6 +84,6 @@ default, so pass `--effort high` there for depth. Higher than `high`
 (`xhigh` on OpenAI / xAI / MiniMax / Gemini / Claude, `max` on kimi / DeepSeek /
 z.AI / MiniMax / Claude) is for genuinely hard problems and only where the
 backend offers it; the runner refuses `max` for gemini. Claude at `xhigh`
-took about 5 minutes on the bake-off, two and a half times as long as
-`high`, for no better result (2026-12-04). Never use `medium` as a middle ground: z.AI rejects it,
+was slower than at `high` for no better result (skill README, Measured
+reviews). Never use `medium` as a middle ground: z.AI rejects it,
 and kimi and DeepSeek return 200 for it but do not document it.
