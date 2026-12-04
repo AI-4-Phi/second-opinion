@@ -12,7 +12,8 @@ Scenario keys (all optional):
   -p            per_call (list: entry n is the scenario of the n-th -p call,
                 0-based by a counter file next to the log, auth calls not
                 counted; else the top level),
-                pidfile (pid appended), lines (dicts are json-dumped, strings
+                ignore_term (SIGTERM ignored, set before the pidfile is
+                written), pidfile (pid appended), lines (dicts are json-dumped, strings
                 written as-is; default: clean init, one success result),
                 write_before_read (thinking_tokens lines between lines[0] and
                 the stdin read, default 0), stderr (no trailing newline),
@@ -21,6 +22,7 @@ Scenario keys (all optional):
 
 import json
 import os
+import signal
 import sys
 import time
 
@@ -113,6 +115,8 @@ def main():
     _log(log_path, None)
     per_call = top.get("per_call") or []
     sc = per_call[n] if n < len(per_call) else top
+    if sc.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if sc.get("pidfile"):
         with open(sc["pidfile"], "a") as f:
             f.write("%d\n" % os.getpid())

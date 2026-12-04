@@ -1077,10 +1077,13 @@ def claude_child_env(environ):
     env = {k: environ[k] for k in CLAUDE_ENV_ALLOW if k in environ}
     env.update((k, v) for k, v in environ.items() if k.startswith("LC_"))
     # The child runs in the temp dir, so a relative profile path would point
-    # somewhere else there; an empty one would mean "the temp dir".
-    if env.get("CLAUDE_CONFIG_DIR"):
-        env["CLAUDE_CONFIG_DIR"] = os.path.abspath(env["CLAUDE_CONFIG_DIR"])
-    else:
+    # somewhere else there; an empty one would mean "the temp dir". An
+    # absolute one passes byte-for-byte: the CLI derives the profile's
+    # Keychain entry from the string, so normalizing it would change profiles.
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    if config_dir and not os.path.isabs(config_dir):
+        env["CLAUDE_CONFIG_DIR"] = os.path.abspath(config_dir)
+    elif not config_dir:
         env.pop("CLAUDE_CONFIG_DIR", None)
     env.update(CLAUDE_ENV_ADD)
     return env
@@ -1143,16 +1146,19 @@ class _Live:
         self.pid_path = None
 
 
-def stop_child(live):
-    """SIGTERM, wait CLAUDE_STOP_GRACE, SIGKILL, reap. No-op when idle."""
+def stop_child(live, grace=None):
+    """SIGTERM, wait the grace (CLAUDE_STOP_GRACE, or less when the caller
+    caps it by the time left), SIGKILL, reap. No-op when idle."""
     proc, live.proc = live.proc, None
     if proc is None:
         return
+    if grace is None or grace > CLAUDE_STOP_GRACE:
+        grace = CLAUDE_STOP_GRACE
     try:
         if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(CLAUDE_STOP_GRACE)
+                proc.wait(max(0, grace))
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
@@ -1170,7 +1176,8 @@ def claude_preflight(exe, env, cwd, latch, live):
     """Check that the profile is logged in on a subscription. None = OK (or
     the latch was set: the caller checks it); else the usage_error detail.
     Captures the child's stdout and stderr — the runner's stdout is the
-    envelope's — and never quotes them: only loggedIn and authMethod are read."""
+    envelope's — and never quotes them: only loggedIn, authMethod and
+    apiProvider are read."""
     fail = "could not check the claude login: "
     if latch.is_set():
         return None
@@ -1212,14 +1219,27 @@ def claude_preflight(exe, env, cwd, latch, live):
         return fail + "`claude auth status` printed no JSON"
     elif not isinstance(status, dict):
         return fail + "`claude auth status` printed JSON that is not an object"
+    def shown(value):
+        if isinstance(value, str):
+            return value[:64]
+        try:  # loads accepts nesting that dumps cannot re-serialise
+            return json.dumps(value)[:64]
+        except (RecursionError, ValueError, TypeError):
+            return "<unprintable>"
+
     method = status.get("authMethod")
     if status.get("loggedIn") is True and method == "claude.ai":
+        # A subscription login billed elsewhere (Bedrock, Vertex, ...) is not
+        # this provider: the CLI reports "firstParty" for Anthropic itself.
+        if "apiProvider" in status and status["apiProvider"] != "firstParty":
+            return ("claude in this profile runs through apiProvider=%s, not "
+                    "Anthropic (firstParty); the claude provider runs only "
+                    "on a first-party subscription. Nothing was sent."
+                    % shown(status["apiProvider"]))
         return None
-    shown = ("missing" if method is None
-             else method if isinstance(method, str) else json.dumps(method))
     return ("claude is not logged in with a subscription in this profile "
             "(authMethod=%s); run `claude auth login` there. Nothing was sent."
-            % shown[:64])
+            % ("missing" if method is None else shown(method)))
 
 
 CLAUDE_STALE = ("-text.md", "-raw.json", "-raw.jsonl", "-stderr.txt")
@@ -1297,14 +1317,22 @@ def map_claude_result(result):
     if result is None:
         return ("no_result",)
     is_error, text = result.get("is_error"), result.get("result")
-    if type(is_error) is not bool or not isinstance(text, str):
+    if type(is_error) is not bool:
         return ("failed", "bad_response", None, "malformed result event")
-    stop = result.get("stop_reason")
+    status = None
     if is_error:
         try:
             status = int(result.get("api_error_status"))
         except (TypeError, ValueError, OverflowError):
-            status = None
+            pass
+    if not isinstance(text, str):
+        # A usage limit must stay a rate limit (final) even without a message.
+        if status == 429:
+            return ("failed", classify(status, None, b"")[0], status,
+                    "HTTP 429 (no message)")
+        return ("failed", "bad_response", None, "malformed result event")
+    stop = result.get("stop_reason")
+    if is_error:
         detail = text[:300] or "claude reported an error with no message"
         if status is None:
             return ("failed", "bad_response", None, detail)
@@ -1374,8 +1402,10 @@ CLAUDE_INIT_EMPTY = ("tools", "mcp_servers", "skills", "slash_commands")
 def check_init(raw_first_line):
     """(is an init event, offending "field=value" strings) for the capture's
     first line. A clean init has every CLAUDE_INIT_EMPTY field an empty list,
-    only plugins whose source ends in "@builtin", and apiKeySource "none". A
-    missing or wrong-typed field is an offense, never an exception."""
+    only plugins whose source ends in "@builtin", apiKeySource "none",
+    output_style "default", and served_by_anthropic not false (the field is
+    optional). A missing or wrong-typed field is an offense, never an
+    exception."""
     try:
         event = json.loads(raw_first_line)
     except (TypeError, ValueError, RecursionError):
@@ -1419,6 +1449,13 @@ def check_init(raw_first_line):
         offenses.append("apiKeySource=missing")
     elif key_source != "none":
         offenses.append(shown("apiKeySource", key_source))
+    style = event.get("output_style", missing)
+    if style is missing:
+        offenses.append("output_style=missing")
+    elif style != "default":
+        offenses.append(shown("output_style", style))
+    if event.get("served_by_anthropic", missing) is False:
+        offenses.append("served_by_anthropic=false")
     return (True, offenses)
 
 
@@ -1427,12 +1464,29 @@ def _isolation_failure(offenses):
             "child context not minimized: " + "; ".join(offenses))
 
 
-def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live,
-                 request_bytes, long_ok, stream, max_time, deadline,
+def _claude_body(base, exe, model, effort, prompt_bytes, body, tmp, latch,
+                 live, request_bytes, long_ok, stream, max_time, deadline,
                  max_attempts):
     """Everything between the temp dir and the envelope. Returns an outcome:
     ("usage_error", detail) | ("envelope", envelope_dict, exit_code); on the
     latch the returned value is ignored."""
+    # Clear both transports' outputs (see the HTTP path's stale cleanup)
+    # first, so a refused or cancelled preflight leaves no earlier review.
+    for suffix in CLAUDE_STALE:
+        try:
+            os.remove(base + suffix)
+        except OSError:
+            pass
+    # Every attempt reads its stdin from this one snapshot of the prompt (the
+    # bytes the request record was built from), so the prompt file may
+    # change or vanish between attempts, and stdin is never an output file.
+    stdin_path = os.path.join(tmp, "prompt.txt")
+    try:
+        with open(stdin_path, "wb") as f:
+            f.write(prompt_bytes)
+    except OSError as e:
+        return ("usage_error", "cannot write the prompt snapshot %s (%s)"
+                % (stdin_path, e))
     env = claude_child_env(os.environ)
     refused = claude_preflight(exe, env, tmp, latch, live)
     if refused is not None:
@@ -1445,12 +1499,6 @@ def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live,
     except OSError as e:
         return ("usage_error", "cannot write %s (%s)"
                 % (base + "-request.json", e))
-    # Clear both transports' outputs (see the HTTP path's stale cleanup).
-    for suffix in CLAUDE_STALE:
-        try:
-            os.remove(base + suffix)
-        except OSError:
-            pass
     log_path = base + "-log.txt"
     try:
         log = open(log_path, "a", encoding="utf-8")
@@ -1482,14 +1530,52 @@ def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live,
                  " deadline=%gs" % deadline if deadline is not None else "",
                  (" [--long]" if long_ok else "")
                  + ("" if stream else " [--no-stream]")))
-        return _claude_attempts(base, exe, model, effort, prompt_path, tmp,
+        return _claude_attempts(base, exe, model, effort, stdin_path, tmp,
                                 env, latch, live, logline, log_path, max_time,
                                 deadline, deadline_ts, max_attempts)
     finally:
         log.close()
 
 
-def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
+def _deadline_exhausted(last, attempt, deadline):
+    """The failure when DEADLINE is gone before attempt `attempt` spawns.
+    After a failed attempt its class stays the cause; the deadline only
+    explains why there was no retry."""
+    note = "DEADLINE=%gs exhausted after %d attempt(s)" % (deadline, attempt - 1)
+    if attempt > 1:
+        return (last[0], last[1], "%s; %s" % (last[2], note))
+    return ("timeout_budget", None, note)
+
+
+def _grace_left(deadline_ts):
+    """The stop grace capped by the time DEADLINE leaves (None: uncapped)."""
+    if deadline_ts is None:
+        return None
+    return max(0, deadline_ts - time.monotonic())
+
+
+def _finite(value):
+    """`value` with every non-finite number (nan, inf: json.loads accepts
+    both, and json.dump would emit them as invalid JSON) dropped, recursively;
+    _ABSENT when `value` itself is one."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return _ABSENT
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            v = _finite(v)
+            if v is not _ABSENT:
+                out[k] = v
+        return out
+    if isinstance(value, list):
+        return [v for v in map(_finite, value) if v is not _ABSENT]
+    return value
+
+
+_ABSENT = object()
+
+
+def _claude_attempts(base, exe, model, effort, stdin_path, tmp, env, latch,
                      live, logline, log_path, max_time, deadline, deadline_ts,
                      max_attempts):
     """The attempt loop: spawn, supervise against the cutoff, map, retry."""
@@ -1502,12 +1588,7 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
             return None
         if deadline_ts is not None and time.monotonic() >= deadline_ts:
             logline("deadline exhausted before attempt %d" % attempt)
-            note = ("DEADLINE=%gs exhausted after %d attempt(s)"
-                    % (deadline, attempt - 1))
-            # After a failed attempt its class stays the cause; the deadline
-            # only explains why there was no retry.
-            last = ((last[0], last[1], "%s; %s" % (last[2], note))
-                    if attempt > 1 else ("timeout_budget", None, note))
+            last = _deadline_exhausted(last, attempt, deadline)
             attempt -= 1
             break
         logline("=== attempt %d %s ===" %
@@ -1517,19 +1598,23 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
         if deadline_ts is not None and deadline_ts < cutoff:
             cutoff, bound = deadline_ts, "DEADLINE=%gs" % deadline
 
-        # No pipes, so nothing can deadlock: the prompt file is stdin, and
-        # stdout/stderr go straight to files (truncated per attempt).
-        launch_error = None
+        # No pipes, so nothing can deadlock: the prompt snapshot is stdin,
+        # and stdout/stderr go straight to files (truncated per attempt).
+        argv = claude_argv(exe, model, effort)
+        launch_error, too_late = None, False
         files = []
         try:
-            for path, mode in ((prompt_path, "rb"), (raw_path, "wb"),
+            for path, mode in ((stdin_path, "rb"), (raw_path, "wb"),
                                (stderr_path, "wb")):
                 files.append(open(path, mode))
             if latch.is_set():
                 return None
-            live.proc = subprocess.Popen(
-                claude_argv(exe, model, effort), stdin=files[0],
-                stdout=files[1], stderr=files[2], cwd=tmp, env=env)
+            # The last check before the spawn: no child starts past a cutoff.
+            too_late = time.monotonic() >= cutoff
+            if not too_late:
+                live.proc = subprocess.Popen(
+                    argv, stdin=files[0], stdout=files[1], stderr=files[2],
+                    cwd=tmp, env=env)
             if latch.is_set():  # a signal during the spawn: the caller's
                 return None     # finally stops the child just created
         except OSError as e:
@@ -1542,6 +1627,15 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
         if launch_error is not None:
             logline("launch: %s" % launch_error)
             last = ("launch", None, launch_error)
+            break
+        if too_late:
+            logline("cutoff passed before the spawn of attempt %d" % attempt)
+            if deadline_ts is not None and time.monotonic() >= deadline_ts:
+                last = _deadline_exhausted(last, attempt, deadline)
+            else:
+                last = ("timeout_budget", None,
+                        "claude review exceeded %s before it started" % bound)
+            attempt -= 1
             break
 
         # The isolation check runs as soon as the first line is complete, so
@@ -1558,7 +1652,7 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
                     first_decided = True
                     is_init, offenses = check_init(line)
                     if is_init and offenses:
-                        stop_child(live)
+                        stop_child(live, _grace_left(deadline_ts))
                         last, isolated = _isolation_failure(offenses), True
                         break
                     if not is_init:
@@ -1580,7 +1674,7 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
             logline("isolation: %s — not retrying" % last[2])
             break
         if timed_out:
-            stop_child(live)
+            stop_child(live, _grace_left(deadline_ts))
             last = ("timeout_budget", None,
                     "claude review exceeded %s" % bound)
             logline("timeout_budget: %s — not retrying" % last[2])
@@ -1608,17 +1702,23 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
         if mapped[0] in ("completed", "partial"):
             kind, text = mapped[0], mapped[1]
             try:
-                with open(text_path, "w") as f:
+                with open(text_path, "w", encoding="utf-8",
+                          errors="replace") as f:
                     f.write(text)
             except OSError as e:
                 return ("usage_error", "cannot write %s (%s)" % (text_path, e))
             usage = result.get("usage")
-            usage = usage if isinstance(usage, dict) else {}
+            try:
+                usage = _finite(usage) if isinstance(usage, dict) else {}
+                usage_line = json.dumps(usage)
+            except (RecursionError, ValueError, TypeError):
+                usage, usage_line = {}, "{}"
             cost = result.get("total_cost_usd")
-            if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            if (isinstance(cost, bool) or not isinstance(cost, (int, float))
+                    or not math.isfinite(cost)):
                 cost = None
             stop = result.get("stop_reason")
-            logline("usage: %s" % json.dumps(usage))
+            logline("usage: %s" % usage_line)
             logline("%s attempt %d" % ("SUCCESS" if kind == "completed"
                                        else "PARTIAL", attempt))
             envelope = {"status": kind, "provider": CLAUDE, "model": model,
@@ -1659,7 +1759,7 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
     return ("envelope", failed, 1)
 
 
-def run_claude(base, exe, model, effort, prompt_path, body, request_bytes,
+def run_claude(base, exe, model, effort, prompt_bytes, body, request_bytes,
                long_ok, stream, max_time, deadline, max_attempts):
     """Run one review through the Claude Code CLI and emit its envelope.
     Never returns. `body` is the serialized logical request.
@@ -1674,9 +1774,10 @@ def run_claude(base, exe, model, effort, prompt_path, body, request_bytes,
     try:
         try:
             tmp = tempfile.mkdtemp(prefix="second-opinion-claude-")
-            outcome = _claude_body(base, exe, model, effort, prompt_path, body,
-                                   tmp, latch, live, request_bytes, long_ok,
-                                   stream, max_time, deadline, max_attempts)
+            outcome = _claude_body(base, exe, model, effort, prompt_bytes,
+                                   body, tmp, latch, live, request_bytes,
+                                   long_ok, stream, max_time, deadline,
+                                   max_attempts)
         finally:
             stop_child(live)
             if tmp is not None:
@@ -1850,7 +1951,7 @@ def main():
         # before any child runs elsewhere.
         exe = os.path.abspath(exe)
         run_claude(base=base, exe=exe, model=model, effort=effort,
-                   prompt_path=opts["--prompt-file"], body=body,
+                   prompt_bytes=prompt.encode("utf-8"), body=body,
                    request_bytes=request_bytes, long_ok=long_ok,
                    stream=stream, max_time=max_time, deadline=deadline,
                    max_attempts=max_attempts)

@@ -27,7 +27,6 @@ class _ClaudeFixture(_BuildFixture):
         super().setUp()
         self.bindir = None
         self.log_path = os.path.join(self.dir.name, "fake-calls.jsonl")
-        self.pidfiles = []
         self.spawned = []
         self.home = os.path.join(self.dir.name, "home")
         os.makedirs(self.home, exist_ok=True)
@@ -38,9 +37,6 @@ class _ClaudeFixture(_BuildFixture):
         scenario_path = os.path.join(self.dir.name, "scenario.json")
         with open(scenario_path, "w") as f:
             json.dump(scenario, f)
-        for sc in [scenario] + list(scenario.get("per_call") or []):
-            if sc.get("pidfile"):
-                self.pidfiles.append(sc["pidfile"])
         bindir = os.path.join(self.dir.name, "bin")
         os.makedirs(bindir, exist_ok=True)
         shim = os.path.join(bindir, "claude")
@@ -104,36 +100,44 @@ class _ClaudeFixture(_BuildFixture):
         return {"PATH": self.bindir or "", "HOME": self.home}
 
     def run_subprocess(self, argv, timeout=60, env=None):
-        """`env` adds keys to the controlled child env."""
-        return subprocess.run([sys.executable, SCRIPT] + list(argv),
-                              capture_output=True, text=True,
-                              env={**self._child_env(), **(env or {})},
-                              timeout=timeout)
+        """`env` adds keys to the controlled child env. On timeout the whole
+        process group goes (the runner and any fake it started), then
+        TimeoutExpired propagates."""
+        proc = self.spawn_runner(argv, env, text=True)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self._killpg(proc)
+            proc.communicate()
+            raise
+        return subprocess.CompletedProcess(proc.args, proc.returncode,
+                                           out, err)
 
-    def spawn_runner(self, argv):
+    def spawn_runner(self, argv, env=None, text=False):
+        """The runner as a session leader, so _reap can kill its whole group:
+        the fakes it starts inherit the group."""
         proc = subprocess.Popen([sys.executable, SCRIPT] + list(argv),
                                 stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE,
-                                env=self._child_env())
+                                stderr=subprocess.PIPE, text=text,
+                                env={**self._child_env(), **(env or {})},
+                                start_new_session=True)
         self.spawned.append(proc)
         return proc
 
+    @staticmethod
+    def _killpg(proc):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
     def _reap(self):
+        # Only subprocess runners: an in-process run's fakes share the test
+        # process's group (killpg there would kill the test runner), and the
+        # runner's own finally stops them.
         for proc in self.spawned:
-            if proc.poll() is None:
-                proc.kill()
+            self._killpg(proc)
             proc.communicate()
-        for path in self.pidfiles:
-            try:
-                with open(path) as f:
-                    pids = [int(x) for x in f.read().split()]
-            except (OSError, ValueError):
-                continue
-            for pid in pids:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
 
 
 class ClaudeRegistrationTests(_ClaudeFixture, unittest.TestCase):
@@ -248,6 +252,13 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         self.assertEqual(env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
         self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
 
+    def test_child_env_absolute_config_dir_unchanged(self):
+        for value in ("/a/b/", "//a//b", "/a/./b/../c"):
+            env = mod.claude_child_env({"CLAUDE_CONFIG_DIR": value})
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], value)
+        self.assertNotIn("CLAUDE_CONFIG_DIR",
+                         mod.claude_child_env({"CLAUDE_CONFIG_DIR": ""}))
+
     def test_argv_exact(self):
         self.assertEqual(
             mod.claude_argv("/x/claude", "claude-opus-5-5", "high"),
@@ -267,6 +278,26 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         envelope = self.refused({"auth": {"loggedIn": True,
                                           "authMethod": "api_key"}})
         self.assertIn("authMethod=api_key", envelope["detail"])
+
+    def test_third_party_api_provider_refused(self):
+        envelope = self.refused({"auth": {"loggedIn": True,
+                                          "authMethod": "claude.ai",
+                                          "apiProvider": "bedrock"}})
+        self.assertIn("apiProvider=bedrock", envelope["detail"])
+        self.assertIn("Nothing was sent.", envelope["detail"])
+        envelope = self.refused({"auth": {"loggedIn": True,
+                                          "authMethod": "claude.ai",
+                                          "apiProvider": ["x" * 200]}})
+        self.assertIn("apiProvider=[\"xxx", envelope["detail"])
+        self.assertLess(len(envelope["detail"]), 300)
+
+    def test_first_party_api_provider_accepted(self):
+        self.install_fake({"auth": {"loggedIn": True,
+                                    "authMethod": "claude.ai",
+                                    "apiProvider": "firstParty"}})
+        envelope, code = self.run_runner(self.argv)
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(len(self.p_calls()), 1)
 
     def assert_could_not_check(self, scenario):
         envelope = self.refused(scenario)
@@ -314,6 +345,14 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
             f.write("old")
         self.refused({"auth": {"loggedIn": False}})
         self.assertFalse(os.path.exists(self.base + "-request.json"))
+
+    def test_refused_preflight_clears_stale_outputs(self):
+        for suffix in mod.CLAUDE_STALE:
+            with open(self.base + suffix, "w") as f:
+                f.write("OLD")
+        self.refused({"auth": {"loggedIn": False}})
+        for suffix in mod.CLAUDE_STALE:
+            self.assertFalse(os.path.exists(self.base + suffix), suffix)
 
     def test_request_written_after_preflight(self):
         self.install_fake()
@@ -460,6 +499,69 @@ class ClaudeOutcomeTests(_ClaudeRunFixture, unittest.TestCase):
         self.assertNotIn("redactions", envelope)
         self.assertIn(address, self.read("-request.json"))
 
+    def test_prompt_snapshot_survives_prompt_change(self):
+        with open(self.prompt, "rb") as f:
+            size = len(f.read())
+
+        def backoff_and_delete(attempt, logline, deadline_ts, latch):
+            os.remove(self.prompt)
+            return True
+
+        self.install_fake({"per_call": [
+            {"lines": [clean_init(), error_result(500)]},
+            {"lines": with_init(success_result())}]})
+        with mock.patch.object(mod, "claude_backoff", backoff_and_delete):
+            envelope, code = self.run_runner(self.argv)
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["attempts"], 2)
+        self.assertEqual([c["stdin_len"] for c in self.p_calls()],
+                         [size, size])
+
+    def test_prompt_named_like_an_output(self):
+        # The stale cleanup removes <base>-raw.jsonl before the spawn; the
+        # child still gets the prompt, and the capture is its own file.
+        prompt = self.base + "-raw.jsonl"
+        with open(prompt, "w") as f:
+            f.write("review this please")
+        argv = ["--long", "--prompt-file", prompt, "claude", self.base]
+        envelope, code = self.run_claude(
+            {"lines": with_init(success_result())}, argv=argv)
+        self.assertEqual(code, 0, envelope)
+        (call,) = self.p_calls()
+        self.assertEqual(call["stdin_len"], len("review this please"))
+
+    def test_text_written_as_utf8_under_ascii_locale(self):
+        text = "Gr\u00fc\u00dfe \u2014 \u2713 \U0001F600"
+        self.install_fake({"lines": with_init(success_result(text))})
+        proc = self.run_subprocess(self.argv, env={
+            "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": ""})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        envelope = json.loads(proc.stdout)
+        self.assertEqual(envelope["status"], "completed")
+        with open(self.base + "-envelope.json") as f:
+            self.assertEqual(json.load(f)["status"], "completed")
+        with open(self.base + "-text.md", encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
+
+    def test_non_finite_numbers_dropped(self):
+        result = ('{"type": "result", "subtype": "success", '
+                  '"is_error": false, "stop_reason": "end_turn", '
+                  '"result": "ok", "usage": {"input_tokens": NaN, '
+                  '"output_tokens": 3, "cache": {"x": Infinity, "y": 1}, '
+                  '"list": [1, -Infinity]}, "total_cost_usd": 1e999}')
+        envelope, code = self.run_claude({"lines": [clean_init(), result]})
+        self.assertEqual(code, 0, envelope)
+
+        def no_constants(name):
+            raise ValueError("non-finite constant %s in the envelope" % name)
+
+        with open(self.base + "-envelope.json") as f:
+            on_disk = json.loads(f.read(), parse_constant=no_constants)
+        self.assertEqual(on_disk["usage"], {"output_tokens": 3,
+                                            "cache": {"y": 1}, "list": [1]})
+        self.assertIsNone(on_disk["cost_usd_equivalent"])
+
     def test_forbidden_env_never_reaches_child_p(self):
         self.install_fake()
         proc = self.run_subprocess(self.argv, env={
@@ -518,6 +620,16 @@ class ClaudeOutcomeTests(_ClaudeRunFixture, unittest.TestCase):
 
     def test_429_never_retried(self):
         self.assert_final_status(429, "rate_limit")
+
+    def test_429_without_message_stays_rate_limit(self):
+        result = error_result(429)
+        del result["result"]
+        envelope, code = self.run_claude({"lines": [clean_init(), result]},
+                                         retry=True)
+        self.assert_failed(envelope, code, "rate_limit", 1)
+        self.assertEqual(envelope["http_status"], 429)
+        self.assertEqual(envelope["detail"], "HTTP 429 (no message)")
+        self.assertEqual(len(self.p_calls()), 1)
 
     def test_500_retried(self):
         envelope, code = self.run_claude({"per_call": [
@@ -622,6 +734,21 @@ class ClaudeOutcomeTests(_ClaudeRunFixture, unittest.TestCase):
         self.assertEqual(len(self.p_calls()), 1)
         self.assertIn("no room", self.read("-log.txt"))
 
+    def test_no_spawn_after_cutoff(self):
+        real = mod.claude_argv
+
+        def slow_argv(*args):
+            time.sleep(1.3)  # past DEADLINE=1 between the loop's check and
+            return real(*args)  # the spawn
+
+        self.install_fake()
+        with mock.patch.object(mod, "claude_argv", slow_argv):
+            envelope, code = self.run_runner(self.argv, {"DEADLINE": "1"})
+        self.assert_failed(envelope, code, "timeout_budget", 0)
+        self.assertIn("DEADLINE=1s exhausted", envelope["detail"])
+        self.assertEqual(self.p_calls(), [])
+        self.assertIn("cutoff passed before the spawn", self.read("-log.txt"))
+
     def test_attempts_env_wins(self):
         envelope, code = self.run_claude(
             {"lines": with_init(success_result(""))}, env={"ATTEMPTS": "1"},
@@ -631,12 +758,14 @@ class ClaudeOutcomeTests(_ClaudeRunFixture, unittest.TestCase):
 
     def test_large_prompt_no_deadlock(self):
         self.write_prompt("x" * (2 * 1024 * 1024))
-        started = time.monotonic()
-        envelope, code = self.run_claude(
-            {"lines": with_init(success_result()),
-             "write_before_read": 20000})
-        self.assertLess(time.monotonic() - started, 20)
-        self.assertEqual(code, 0, envelope)
+        self.install_fake({"lines": with_init(success_result()),
+                           "write_before_read": 20000})
+        # A deadlock ends at MAX_TIME (one attempt) as timeout_budget; the
+        # outer timeout covers the preflight's 20 s, MAX_TIME and the grace.
+        proc = self.run_subprocess(self.argv, timeout=60, env={
+            "MAX_TIME": "15", "ATTEMPTS": "1"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "completed")
         (call,) = self.p_calls()
         self.assertEqual(call["stdin_len"], 2 * 1024 * 1024)
 
@@ -692,10 +821,14 @@ class ClaudeOutcomeTests(_ClaudeRunFixture, unittest.TestCase):
         proc = self.spawn_runner(self.argv)
         pid_path = self.base + "-pid.txt"
         cutoff = time.monotonic() + 10
-        while not os.path.exists(pid_path) and time.monotonic() < cutoff:
-            time.sleep(0.05)
-        with open(pid_path) as f:
-            self.assertEqual(int(f.read()), proc.pid)
+        pid = None
+        while pid is None and time.monotonic() < cutoff:
+            try:
+                with open(pid_path) as f:
+                    pid = int(f.read())
+            except (OSError, ValueError):  # not there, or not yet written
+                time.sleep(0.05)
+        self.assertEqual(pid, proc.pid)
         out, err = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 0, err)
         self.assertFalse(os.path.exists(pid_path))
@@ -725,7 +858,10 @@ class ClaudeIsolationTests(_ClaudeRunFixture, unittest.TestCase):
                  ("plugins", {"plugins": plugins}),
                  ("apiKeySource", {"apiKeySource": "ANTHROPIC_API_KEY"}),
                  ("tools", {"tools": "Bash"}),
-                 ("plugins", {"plugins": [5]})]
+                 ("plugins", {"plugins": [5]}),
+                 ("output_style", {"output_style": "Explanatory"}),
+                 ("output_style", {"output_style": None}),
+                 ("served_by_anthropic", {"served_by_anthropic": False})]
         for field, changes in cases:
             is_init, offenses = self.check(leaky_init(**changes))
             self.assertTrue(is_init, changes)
@@ -734,19 +870,35 @@ class ClaudeIsolationTests(_ClaudeRunFixture, unittest.TestCase):
         init = clean_init()
         del init["apiKeySource"]
         self.assertEqual(self.check(init), (True, ["apiKeySource=missing"]))
+        init = clean_init()
+        del init["output_style"]
+        self.assertEqual(self.check(init), (True, ["output_style=missing"]))
+        # served_by_anthropic is optional; only an explicit false offends.
+        for value in (True, None, "yes"):
+            self.assertEqual(
+                self.check(leaky_init(served_by_anthropic=value)), (True, []))
         _, offenses = self.check(leaky_init(tools=["T%d" % i
                                                    for i in range(500)]))
         self.assertLess(len(offenses[0]), 300)
 
     def test_check_init_deep_nesting_never_raises(self):
+        # Whether loads accepts this nesting depends on the Python version;
+        # either outcome is fine as long as nothing raises.
         deep = "[" * 120000 + "]" * 120000
         for field in ("tools", "apiKeySource"):
             init = json.dumps(leaky_init(**{field: "DEEP"}))
             raw = init.replace('"DEEP"', deep).encode()
+            out = mod.check_init(raw)
+            self.assertIsInstance(out, tuple)
+            self.assertEqual(len(out), 2)
+            self.assertIsInstance(out[0], bool)
+
+    def test_check_init_unprintable_value(self):
+        raw = json.dumps(leaky_init(tools=["Bash"])).encode()
+        with mock.patch.object(mod.json, "dumps", side_effect=ValueError):
             is_init, offenses = mod.check_init(raw)
-            self.assertTrue(is_init, field)
-            self.assertEqual(len(offenses), 1, offenses)
-            self.assertTrue(offenses[0].startswith(field), offenses)
+        self.assertTrue(is_init)
+        self.assertEqual(offenses, ["tools=<unprintable>"])
 
     def test_check_init_not_init(self):
         self.assertEqual(self.check(success_result()), (False, []))
@@ -862,6 +1014,9 @@ class ClaudeCancelTests(_ClaudeRunFixture, unittest.TestCase):
         self.assertEqual(len(self.p_calls()), 1)
 
     def test_sigterm_during_preflight(self):
+        for suffix in mod.CLAUDE_STALE:
+            with open(self.base + suffix, "w") as f:
+                f.write("OLD")
         marker = os.path.join(self.dir.name, "auth.marker")
         self.install_fake({"auth_sleep": 30, "auth_marker": marker})
         proc = self.spawn_runner(self.argv)
@@ -871,6 +1026,40 @@ class ClaudeCancelTests(_ClaudeRunFixture, unittest.TestCase):
         (call,) = self.wait_for_auth_calls()
         with self.assertRaises(OSError):
             os.kill(call["pid"], 0)
+        self.assertIn("second-opinion-claude-", call["cwd"])
+        self.assertFalse(os.path.exists(call["cwd"]))
+        for suffix in mod.CLAUDE_STALE:
+            self.assertFalse(os.path.exists(self.base + suffix), suffix)
+
+    def test_stop_child_escalates_to_sigkill(self):
+        pidfile = os.path.join(self.dir.name, "fake.pid")
+        bindir = self.install_fake({"ignore_term": True, "pidfile": pidfile,
+                                    "lines": [clean_init()], "sleep": 60})
+        child = subprocess.Popen([os.path.join(bindir, "claude"), "-p"],
+                                 stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+
+        def pid_written():  # SIG_IGN is in place once the pid is there
+            try:
+                with open(pidfile) as f:
+                    return int(f.read()) == child.pid
+            except (OSError, ValueError):
+                return False
+
+        self.wait_for(pid_written, 10, "the fake's pid")
+        live = mod._Live()
+        live.proc = child
+        grace = 1
+        started = time.monotonic()
+        with mock.patch.object(mod, "CLAUDE_STOP_GRACE", grace):
+            mod.stop_child(live)
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, grace)
+        self.assertLess(elapsed, grace + 3)
+        self.assertEqual(child.returncode, -signal.SIGKILL)
+        self.assertIsNone(live.proc)
 
 
 class ClaudeCaptureUnitTests(unittest.TestCase):
@@ -967,6 +1156,15 @@ class ClaudeCaptureUnitTests(unittest.TestCase):
                 del r["api_error_status"]
             self.assertEqual(mod.map_claude_result(r),
                              ("failed", cls, http, "E" * 300), status)
+        for missing in (None, "drop"):
+            r = error_result(429)
+            if missing == "drop":
+                del r["result"]
+            else:
+                r["result"] = None
+            self.assertEqual(mod.map_claude_result(r),
+                             ("failed", "rate_limit", 429,
+                              "HTTP 429 (no message)"))
         r = error_result(1, "x")
         r["api_error_status"] = float("inf")
         self.assertEqual(mod.map_claude_result(r)[:3],
