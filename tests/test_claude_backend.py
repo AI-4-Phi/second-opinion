@@ -363,7 +363,10 @@ def error_result(status, text="API Error: something"):
             "result": text, "usage": {}, "total_cost_usd": 0}
 
 
-class ClaudeOutcomeTests(_ClaudeFixture, unittest.TestCase):
+class _ClaudeRunFixture(_ClaudeFixture):
+    """Run helpers shared by the outcome, isolation and cancel tests (no
+    test methods here, so subclasses collect none twice)."""
+
     def setUp(self):
         super().setUp()
         self.prompt = self.write_prompt()
@@ -389,6 +392,19 @@ class ClaudeOutcomeTests(_ClaudeFixture, unittest.TestCase):
         self.assertEqual(envelope["error_class"], error_class, envelope)
         self.assertEqual(envelope["attempts"], attempts, envelope)
 
+    def assert_pids_gone(self, pidfile):
+        pids = [c["pid"] for c in self.p_calls()]
+        try:
+            with open(pidfile) as f:
+                pids += [int(x) for x in f.read().split()]
+        except OSError:
+            pass
+        for pid in pids:
+            with self.assertRaises(OSError):
+                os.kill(pid, 0)
+
+
+class ClaudeOutcomeTests(_ClaudeRunFixture, unittest.TestCase):
     # --- success -----------------------------------------------------------
 
     def test_success(self):
@@ -542,17 +558,6 @@ class ClaudeOutcomeTests(_ClaudeFixture, unittest.TestCase):
 
     # --- cutoffs -------------------------------------------------------------
 
-    def assert_pids_gone(self, pidfile):
-        pids = [c["pid"] for c in self.p_calls()]
-        try:
-            with open(pidfile) as f:
-                pids += [int(x) for x in f.read().split()]
-        except OSError:
-            pass
-        for pid in pids:
-            with self.assertRaises(OSError):
-                os.kill(pid, 0)
-
     def test_cutoff_max_time(self):
         pidfile = os.path.join(self.dir.name, "fake.pid")
         started = time.monotonic()
@@ -577,9 +582,28 @@ class ClaudeOutcomeTests(_ClaudeFixture, unittest.TestCase):
     def test_result_written_but_alive_at_cutoff(self):
         envelope, code = self.run_claude(
             {"lines": with_init(success_result()), "sleep": 30},
-            env={"MAX_TIME": "1"})
+            env={"MAX_TIME": "3"})
         self.assert_failed(envelope, code, "timeout_budget", 1)
         self.assertFalse(os.path.exists(self.base + "-text.md"))
+        # The child was stopped at the cutoff, so whatever the capture holds
+        # was written before it: the result event was there and lost anyway.
+        events = [json.loads(line) for line in
+                  self.read("-raw.jsonl").splitlines()]
+        self.assertIn("result", [e.get("type") for e in events])
+
+    def test_deadline_after_failed_attempt_keeps_class(self):
+        def backoff_past_deadline(attempt, logline, deadline_ts, latch):
+            time.sleep(max(0, deadline_ts - time.monotonic()) + 0.05)
+            return True
+
+        self.install_fake({"lines": with_init(success_result(""))})
+        with mock.patch.object(mod, "claude_backoff", backoff_past_deadline):
+            envelope, code = self.run_runner(self.argv, {"DEADLINE": "5"})
+        self.assert_failed(envelope, code, "empty", 1)
+        self.assertIn("claude returned an empty result", envelope["detail"])
+        self.assertIn("DEADLINE=5s exhausted after 1 attempt(s)",
+                      envelope["detail"])
+        self.assertEqual(len(self.p_calls()), 1)
 
     def test_deadline_too_short_for_backoff(self):
         envelope, code = self.run_claude(
@@ -665,6 +689,168 @@ class ClaudeOutcomeTests(_ClaudeFixture, unittest.TestCase):
         out, err = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 0, err)
         self.assertFalse(os.path.exists(pid_path))
+
+
+def leaky_init(**changes):
+    init = clean_init()
+    init.update(changes)
+    return init
+
+
+class ClaudeIsolationTests(_ClaudeRunFixture, unittest.TestCase):
+    def check(self, event):
+        raw = event if isinstance(event, bytes) else json.dumps(event).encode()
+        return mod.check_init(raw)
+
+    def test_check_init_clean(self):
+        self.assertEqual(self.check(clean_init()), (True, []))
+
+    def test_check_init_each_leak(self):
+        plugins = clean_init()["plugins"]
+        plugins[2]["source"] = "foo@market"
+        cases = [("tools", {"tools": ["Bash"]}),
+                 ("mcp_servers", {"mcp_servers": [{"name": "x"}]}),
+                 ("skills", {"skills": ["s"]}),
+                 ("slash_commands", {"slash_commands": ["/x"]}),
+                 ("plugins", {"plugins": plugins}),
+                 ("apiKeySource", {"apiKeySource": "ANTHROPIC_API_KEY"}),
+                 ("tools", {"tools": "Bash"}),
+                 ("plugins", {"plugins": [5]})]
+        for field, changes in cases:
+            is_init, offenses = self.check(leaky_init(**changes))
+            self.assertTrue(is_init, changes)
+            self.assertEqual(len(offenses), 1, (changes, offenses))
+            self.assertTrue(offenses[0].startswith(field), offenses)
+        init = clean_init()
+        del init["apiKeySource"]
+        self.assertEqual(self.check(init), (True, ["apiKeySource=missing"]))
+        _, offenses = self.check(leaky_init(tools=["T%d" % i
+                                                   for i in range(500)]))
+        self.assertLess(len(offenses[0]), 300)
+
+    def test_check_init_not_init(self):
+        self.assertEqual(self.check(success_result()), (False, []))
+        for raw in (b"\xff\xfe garbage", b"[1]", b"", b"[" * 100000):
+            self.assertEqual(self.check(raw), (False, []), raw[:10])
+
+    def test_leaky_init_fast_exit(self):
+        envelope, code = self.run_claude(
+            {"lines": [leaky_init(tools=["Bash"]), success_result()]},
+            retry=True)
+        self.assert_failed(envelope, code, "isolation", 1)
+        self.assertIn("tools", envelope["detail"])
+        self.assertTrue(envelope["detail"].startswith(
+            "child context not minimized: "), envelope)
+        self.assertFalse(os.path.exists(self.base + "-text.md"))
+        self.assertEqual(len(self.p_calls()), 1)
+
+    def test_leaky_init_then_404(self):
+        envelope, code = self.run_claude(
+            {"lines": [leaky_init(skills=["s"]), error_result(404)]},
+            retry=True)
+        self.assert_failed(envelope, code, "isolation", 1)
+        self.assertIn("skills", envelope["detail"])
+
+    def test_leaky_init_stops_child_early(self):
+        pidfile = os.path.join(self.dir.name, "fake.pid")
+        started = time.monotonic()
+        envelope, code = self.run_claude(
+            {"lines": [leaky_init(mcp_servers=[{"name": "x"}])],
+             "sleep": 30, "pidfile": pidfile})
+        self.assertLess(time.monotonic() - started, 5)
+        self.assert_failed(envelope, code, "isolation", 1)
+        self.assertIn("mcp_servers", envelope["detail"])
+        self.assert_pids_gone(pidfile)
+
+    def test_no_init_success_is_isolation(self):
+        envelope, code = self.run_claude({"lines": [success_result()]},
+                                         retry=True)
+        self.assert_failed(envelope, code, "isolation", 1)
+        self.assertIn("no init event", envelope["detail"])
+        self.assertFalse(os.path.exists(self.base + "-text.md"))
+
+    def test_no_init_error_reports_404(self):
+        envelope, code = self.run_claude(
+            {"lines": [{"type": "assistant", "error": "model_not_found"},
+                       error_result(404, "API Error 404: no such model")]},
+            retry=True)
+        self.assert_failed(envelope, code, "not_found", 1)
+        self.assertEqual(envelope["http_status"], 404)
+
+    def test_overlong_first_line(self):
+        with mock.patch.object(mod, "CLAUDE_LINE_MAX", 1000):
+            envelope, code = self.run_claude(
+                {"lines": ["x" * 5000, clean_init(), success_result()]},
+                retry=True)
+        self.assert_failed(envelope, code, "isolation", 1)
+        self.assertIn("no init event", envelope["detail"])
+        self.assertFalse(os.path.exists(self.base + "-text.md"))
+
+
+class ClaudeCancelTests(_ClaudeRunFixture, unittest.TestCase):
+    """SIGTERM to a real runner process: exit 143, no envelope, nothing left
+    running or lying around."""
+
+    def wait_for(self, predicate, timeout, what):
+        cutoff = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() >= cutoff:
+                self.fail("timed out waiting for " + what)
+            time.sleep(0.1)
+
+    def terminate(self, proc, within):
+        os.kill(proc.pid, signal.SIGTERM)
+        started = time.monotonic()
+        out, err = proc.communicate(timeout=within + 10)
+        self.assertLess(time.monotonic() - started, within, err)
+        self.assertEqual(proc.returncode, 143, err)
+        self.assertEqual(out, b"")
+        self.assertFalse(os.path.exists(self.base + "-envelope.json"))
+        self.assertFalse(os.path.exists(self.base + "-pid.txt"))
+
+    def test_sigterm_during_review(self):
+        pidfile = os.path.join(self.dir.name, "fake.pid")
+        self.install_fake({"lines": [clean_init()], "sleep": 60,
+                           "pidfile": pidfile})
+        proc = self.spawn_runner(self.argv)
+        self.wait_for(lambda: os.path.exists(pidfile)
+                      and os.path.getsize(pidfile) > 0, 10, "the pidfile")
+        self.terminate(proc, 10)
+        self.assert_pids_gone(pidfile)
+        (call,) = self.p_calls()
+        self.assertIn("second-opinion-claude-", call["cwd"])
+        self.assertFalse(os.path.exists(call["cwd"]))
+
+    def test_sigterm_during_backoff_no_second_spawn(self):
+        self.install_fake({"per_call": [
+            {"lines": with_init(success_result(""))},
+            {"lines": with_init(success_result())}]})
+        proc = self.spawn_runner(self.argv)
+        log_path = self.base + "-log.txt"
+
+        def in_backoff():
+            self.assertLessEqual(len(self.p_calls()), 1,
+                                 "second -p call before the backoff")
+            try:
+                with open(log_path) as f:
+                    return "backoff" in f.read()
+            except OSError:
+                return False
+
+        self.wait_for(in_backoff, 10, "the backoff")
+        self.terminate(proc, 5)
+        self.assertEqual(len(self.p_calls()), 1)
+
+    def test_sigterm_during_preflight(self):
+        marker = os.path.join(self.dir.name, "auth.marker")
+        self.install_fake({"auth_sleep": 30, "auth_marker": marker})
+        proc = self.spawn_runner(self.argv)
+        self.wait_for(lambda: os.path.exists(marker), 10, "the auth marker")
+        self.terminate(proc, 5)
+        self.assertEqual(self.p_calls(), [])
+        (call,) = self.wait_for_auth_calls()
+        with self.assertRaises(OSError):
+            os.kill(call["pid"], 0)
 
 
 class ClaudeCaptureUnitTests(unittest.TestCase):

@@ -1249,7 +1249,7 @@ def parse_claude_capture(path):
                     continue
                 try:
                     event = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(event, dict) and event.get("type") == "result":
                     result = event
@@ -1327,13 +1327,68 @@ def _effective_model(first):
     """The `model` of the init event on the capture's first line, or None."""
     try:
         event = json.loads(first)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if (isinstance(event, dict) and event.get("type") == "system"
             and event.get("subtype") == "init"
             and isinstance(event.get("model"), str)):
         return event["model"]
     return None
+
+
+CLAUDE_INIT_EMPTY = ("tools", "mcp_servers", "skills", "slash_commands")
+
+
+def check_init(raw_first_line):
+    """(is an init event, offending "field=value" strings) for the capture's
+    first line. A clean init has every CLAUDE_INIT_EMPTY field an empty list,
+    only plugins whose source ends in "@builtin", and apiKeySource "none". A
+    missing or wrong-typed field is an offense, never an exception."""
+    try:
+        event = json.loads(raw_first_line)
+    except (TypeError, ValueError, RecursionError):
+        return (False, [])
+    if not (isinstance(event, dict) and event.get("type") == "system"
+            and event.get("subtype") == "init"):
+        return (False, [])
+
+    def shown(field, value):
+        return "%s=%s" % (field, json.dumps(value)[:200])
+
+    missing = object()
+    offenses = []
+    for field in CLAUDE_INIT_EMPTY:
+        value = event.get(field, missing)
+        if value is missing:
+            offenses.append(field + "=missing")
+        elif not isinstance(value, list) or value:
+            offenses.append(shown(field, value))
+    plugins = event.get("plugins", missing)
+    if plugins is missing:
+        offenses.append("plugins=missing")
+    elif not isinstance(plugins, list):
+        offenses.append(shown("plugins", plugins))
+    else:
+        for i, plugin in enumerate(plugins):
+            if not isinstance(plugin, dict):
+                offenses.append(shown("plugins[%d]" % i, plugin))
+                continue
+            source = plugin.get("source", missing)
+            if source is missing:
+                offenses.append("plugins[%d].source=missing" % i)
+            elif not (isinstance(source, str) and source.endswith("@builtin")):
+                offenses.append(shown("plugins[%d].source" % i, source))
+    key_source = event.get("apiKeySource", missing)
+    if key_source is missing:
+        offenses.append("apiKeySource=missing")
+    elif key_source != "none":
+        offenses.append(shown("apiKeySource", key_source))
+    return (True, offenses)
+
+
+def _isolation_failure(offenses):
+    return ("isolation", None,
+            "child context not minimized: " + "; ".join(offenses))
 
 
 def _claude_body(base, exe, model, effort, prompt_path, body, tmp, latch, live,
@@ -1411,9 +1466,12 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
             return None
         if deadline_ts is not None and time.monotonic() >= deadline_ts:
             logline("deadline exhausted before attempt %d" % attempt)
-            last = ("timeout_budget", None,
-                    "DEADLINE=%gs exhausted after %d attempt(s)"
+            note = ("DEADLINE=%gs exhausted after %d attempt(s)"
                     % (deadline, attempt - 1))
+            # After a failed attempt its class stays the cause; the deadline
+            # only explains why there was no retry.
+            last = ((last[0], last[1], "%s; %s" % (last[2], note))
+                    if attempt > 1 else ("timeout_budget", None, note))
             attempt -= 1
             break
         logline("=== attempt %d %s ===" %
@@ -1436,6 +1494,8 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
             live.proc = subprocess.Popen(
                 claude_argv(exe, model, effort), stdin=files[0],
                 stdout=files[1], stderr=files[2], cwd=tmp, env=env)
+            if latch.is_set():  # a signal during the spawn: the caller's
+                return None     # finally stops the child just created
         except OSError as e:
             launch_error = "cannot run %s (%s)" % (
                 exe if len(files) == 3 else e.filename,
@@ -1448,10 +1508,29 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
             last = ("launch", None, launch_error)
             break
 
-        proc, timed_out = live.proc, False
+        # The isolation check runs as soon as the first line is complete, so
+        # a leaky child is stopped early; it runs before the cutoff check, so
+        # a leak seen in the last tick still reports isolation (fail closed).
+        proc, timed_out, isolated = live.proc, False, False
+        first_decided = False
         while True:
             if latch.is_set():
                 return None
+            if not first_decided:
+                state, line = read_first_line(raw_path)
+                if state == "line":
+                    first_decided = True
+                    is_init, offenses = check_init(line)
+                    if is_init and offenses:
+                        stop_child(live)
+                        last, isolated = _isolation_failure(offenses), True
+                        break
+                    if not is_init:
+                        logline("first line not an init event")
+                elif state == "overlong":
+                    first_decided = True
+                    logline("first line not an init event (over %d bytes)"
+                            % CLAUDE_LINE_MAX)
             now = time.monotonic()
             if now >= cutoff and proc.poll() is None:
                 timed_out = True
@@ -1461,6 +1540,9 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
                 break
             except subprocess.TimeoutExpired:
                 continue
+        if isolated:
+            logline("isolation: %s — not retrying" % last[2])
+            break
         if timed_out:
             stop_child(live)
             last = ("timeout_budget", None,
@@ -1471,8 +1553,22 @@ def _claude_attempts(base, exe, model, effort, prompt_path, tmp, env, latch,
         if proc.returncode:
             logline("claude exited with exit code %d" % proc.returncode)
 
+        # Decide again from the whole capture: a fast child can exit before
+        # the first tick. A leaky init wins over any result; with no init (or
+        # an overlong first line) a review is never handed back, while an
+        # error result keeps its own class (a model typo still reports 404).
         first, result = parse_claude_capture(raw_path)
+        is_init, offenses = (check_init(first) if first is not None
+                             else (False, []))
         mapped = map_claude_result(result)
+        if is_init and offenses:
+            last = _isolation_failure(offenses)
+            logline("isolation: %s — not retrying" % last[2])
+            break
+        if not is_init and mapped[0] in ("completed", "partial"):
+            last = ("isolation", None, "no init event: isolation unverified")
+            logline("isolation: %s — not retrying" % last[2])
+            break
         if mapped[0] in ("completed", "partial"):
             kind, text = mapped[0], mapped[1]
             try:
