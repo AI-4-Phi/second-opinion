@@ -285,6 +285,16 @@ class ClaudePreflightTests(_ClaudeFixture, unittest.TestCase):
         self.assert_could_not_check(
             {"auth_exit": 1, "auth_raw": '{"email":"SENTINEL-PROFILE"}'})
 
+    def test_signed_out_nonzero_exit_gives_login_hint(self):
+        # The real CLI signed out: exit 1, JSON with loggedIn false.
+        envelope = self.refused({"auth_exit": 1, "auth_raw":
+                                 '{"loggedIn": false, "email": "SENTINEL"}'})
+        self.assertIn("claude auth login", envelope["detail"])
+        self.assertIn("Nothing was sent.", envelope["detail"])
+        self.assertNotIn("could not check", envelope["detail"])
+        self.assertNotIn("SENTINEL", envelope["detail"])
+        self.assertEqual(len(self.wait_for_auth_calls()), 1)
+
     def test_timeout(self):
         self.install_fake({"auth_sleep": 30})
         started = time.monotonic()

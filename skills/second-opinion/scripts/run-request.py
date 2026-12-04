@@ -1197,13 +1197,20 @@ def claude_preflight(exe, env, cwd, latch, live):
     live.proc = None
     if latch.is_set():
         return None
-    if proc.returncode != 0:
-        return fail + "`claude auth status` exited with status %d" % proc.returncode
     try:
         status = json.loads(out)
-    except ValueError:
+    except (ValueError, RecursionError):
+        status = None
+    if proc.returncode != 0:
+        # A signed-out profile exits 1 but still prints its status (verified
+        # 2026-12, Claude Code 2.1.337): that is the login hint, not a
+        # failed check.
+        if not (isinstance(status, dict) and status.get("loggedIn") is False):
+            return fail + ("`claude auth status` exited with status %d"
+                           % proc.returncode)
+    elif status is None:
         return fail + "`claude auth status` printed no JSON"
-    if not isinstance(status, dict):
+    elif not isinstance(status, dict):
         return fail + "`claude auth status` printed JSON that is not an object"
     method = status.get("authMethod")
     if status.get("loggedIn") is True and method == "claude.ai":

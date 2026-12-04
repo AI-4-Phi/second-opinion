@@ -704,10 +704,12 @@ requires `loggedIn: true` and `authMethod: "claude.ai"`: a billing check
 (subscription, not an API key), not an account choice. `"claude.ai"` is
 what a subscription login reported in the one login checked (an enterprise
 plan); other plans are assumed to report the same. A signed-out profile
-makes `claude auth status` exit 1, so the detail reads "could not check the
-claude login: `claude auth status` exited with status 1" (verified 2026-12);
-the fix either way is `claude auth login` in that profile (the same `CLAUDE_CONFIG_DIR`).
-Nothing was sent. `DEADLINE` starts after the preflight.
+makes `claude auth status` exit 1 while still printing `loggedIn: false`
+(verified 2026-12); the runner reads that as not logged in. Either way the
+detail names the fix, `claude auth login` in that profile (the same
+`CLAUDE_CONFIG_DIR`). Any other failure of the check (a timeout, another
+nonzero exit, no JSON) reads "could not check the claude login: …". Nothing
+was sent. `DEADLINE` starts after the preflight.
 
 **Child environment** — an allowlist, for the login check and the review
 alike: `HOME USER LOGNAME PATH SHELL TERM TMPDIR LANG`, every `LC_*`, the
