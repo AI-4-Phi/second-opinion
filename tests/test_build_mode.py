@@ -124,12 +124,13 @@ class ResolveModelTests(HelperGuard):
             self.assertEqual(mod.resolve_model("deepseek", None), "ds-x")
 
     def test_defaults_cover_every_provider(self):
-        self.assertEqual(set(mod.DEFAULT_MODELS), set(mod.PROVIDERS))
+        self.assertEqual(set(mod.DEFAULT_MODELS), set(mod.ALL_PROVIDERS))
         # the one pin of the whole table: a typo here would 400 every user
         self.assertEqual(mod.DEFAULT_MODELS, {
             "kimi": "kimi-k3.1-pro", "openai": "gpt-6-luna",
             "deepseek": "deepseek-flash", "xai": "grok-4.3", "zai": "glm-5.3",
-            "minimax": "MiniMax-M3.1-Flash", "gemini": "gemini-4-hydrogen"})
+            "minimax": "MiniMax-M3.1-Flash", "gemini": "gemini-4-hydrogen",
+            "claude": "claude-opus-5-5"})
 
 
 class ResolveEffortTests(HelperGuard):

@@ -185,6 +185,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import ssl
 import sys
@@ -205,6 +206,13 @@ PROVIDERS = {
                  "GEMINI_API_KEY", "goog"),
 }
 DEFAULT_ATTEMPTS = 4
+# The claude provider is not an HTTP backend: the runner drives the Claude Code
+# CLI (`claude -p`) as a child process on the user's subscription. Build mode
+# only. Fewer default attempts than HTTP: each retry is a full review against
+# the subscription's usage limit. An explicit ATTEMPTS still wins.
+CLAUDE = "claude"
+CLAUDE_DEFAULT_ATTEMPTS = 2
+ALL_PROVIDERS = tuple(PROVIDERS) + (CLAUDE,)
 RETRY_AFTER_CAP = 120  # seconds — never wait longer than this on a Retry-After
 
 # Where to persist the envelope. Set in main() as soon as the output base is
@@ -276,6 +284,7 @@ DEFAULT_MODELS = {
     "zai":      "glm-5.3",
     "minimax":  "MiniMax-M3.1-Flash",
     "gemini":   "gemini-4-hydrogen",
+    "claude":   "claude-opus-5-5",
 }
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # One reasoning level for every backend that has the parameter, so a review is
@@ -1016,6 +1025,13 @@ def backoff(attempt, retry_after, logline, deadline_ts):
     return True
 
 
+def run_claude(base, exe, model, effort, prompt_path, body, request_bytes,
+               long_ok, stream, max_time, deadline, max_attempts):
+    """Run one review through the Claude Code CLI and emit its envelope.
+    Never returns. `body` is the serialized logical request."""
+    usage_error("claude backend not implemented")
+
+
 def main():
     global ENVELOPE_PATH, REDACTIONS
     ENVELOPE_PATH = None  # never inherit a previous in-process run's path
@@ -1073,9 +1089,12 @@ def main():
     except OSError as e:
         usage_error("cannot create output directory for %r (%s)" % (base, e))
 
-    if provider not in PROVIDERS:
-        usage_error("unknown provider: %s (use %s)" % (provider, "|".join(PROVIDERS)))
-    url_tmpl, key_env, _auth = PROVIDERS[provider]
+    if provider not in ALL_PROVIDERS:
+        usage_error("unknown provider: %s (use %s)"
+                    % (provider, "|".join(ALL_PROVIDERS)))
+    if provider == CLAUDE and not build:
+        usage_error("provider claude runs in build mode only: pass "
+                    "--prompt-file <path> <provider> <output-base>\n" + USAGE)
 
     try:
         max_time = float(os.environ.get("MAX_TIME", "1800"))
@@ -1090,8 +1109,10 @@ def main():
         usage_error("DEADLINE must be a number")
     if deadline is not None and (not math.isfinite(deadline) or deadline <= 0):
         usage_error("DEADLINE must be finite and > 0 (got %r)" % deadline)
+    default_attempts = (CLAUDE_DEFAULT_ATTEMPTS if provider == CLAUDE
+                        else DEFAULT_ATTEMPTS)
     try:
-        max_attempts = int(os.environ.get("ATTEMPTS", str(DEFAULT_ATTEMPTS)))
+        max_attempts = int(os.environ.get("ATTEMPTS", str(default_attempts)))
     except ValueError:
         usage_error("ATTEMPTS must be an integer")
     if max_attempts < 1:
@@ -1123,8 +1144,11 @@ def main():
                         % type(request_obj).__name__)
 
     # Both modes: scan the final request object and send only its
-    # re-serialization (see "PII redaction" above).
-    request_obj, REDACTIONS = redact_request(request_obj)
+    # re-serialization (see "PII redaction" above). Not for claude: its
+    # request object is only the logical record of what was asked (the prompt
+    # file itself goes to the child), so REDACTIONS stays None.
+    if provider != CLAUDE:
+        request_obj, REDACTIONS = redact_request(request_obj)
     body = json.dumps(request_obj).encode()
 
     request_bytes = len(body)  # gate size, before any stream fields are injected
@@ -1149,6 +1173,21 @@ def main():
             % ("; ".join(text for _, text in blocked), " and ".join(remedies),
                origin))
 
+    if provider == CLAUDE:
+        exe = shutil.which("claude")
+        if not exe:
+            usage_error("claude CLI not found on PATH (provider claude, model %s)"
+                        % model)
+        # A relative PATH entry resolves against the runner's cwd: pin it
+        # before any child runs elsewhere.
+        exe = os.path.abspath(exe)
+        run_claude(base=base, exe=exe, model=model, effort=effort,
+                   prompt_path=opts["--prompt-file"], body=body,
+                   request_bytes=request_bytes, long_ok=long_ok,
+                   stream=stream, max_time=max_time, deadline=deadline,
+                   max_attempts=max_attempts)
+
+    url_tmpl, key_env, _auth = PROVIDERS[provider]
     key = os.environ.get(key_env)
     if not key:
         if build:
